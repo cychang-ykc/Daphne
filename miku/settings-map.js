@@ -91,6 +91,46 @@ const bandType = t => ({ LSC: 'LS', HSC: 'HS', LP: 'LP', LPQ: 'LP', HP: 'HP', HP
 /** MIKU's volume mode on the Mac: there is no DAC hardware volume, "hardware" plays as digital (as MIKU's own core). */
 const volumeModeOf = s => (s.volumeMode === 'fixed' ? 'fixed' : 'digital');
 
+// a band as Daphne's stage takes it (ch: L, R, LR, M or S; none for the linear-phase ones). A steeper LP / HP (slope other
+// than 12 dB / octave) is LPN / HPN with the slope for q.
+function stageBand(b, ch) {
+  const t = String(b.type || 'PK').toUpperCase();
+  let type = t === 'LS' || t === 'LSC' ? 'LSC' : t === 'HS' || t === 'HSC' ? 'HSC' : t === 'LP' || t === 'LPQ' ? 'LP' : t === 'HP' || t === 'HPQ' ? 'HP'
+    : ['NOTCH', 'BP', 'TILT'].includes(t) ? t : 'PK';
+  let q = clamp(+b.q > 0 ? +b.q : 0.707, 0.05, 40);
+  const slope = +b.slope;
+  if (ch && (type === 'LP' || type === 'HP') && slope && slope !== 12) { type += 'N'; q = clamp(Math.round(slope / 6) * 6, 6, 96); }
+  const x = { type, f: clamp(+b.fc || 1000, 1, 100000), q, gain_db: clamp(+b.gain || 0, -30, 30) };
+  if (ch) x.ch = ch;
+  return x;
+}
+
+// the module's settings (MIKU Pro DSP's) as Daphne's "stage"; bypass while MIKU's DSP is off
+function stageOf(st, linear, dsp) {
+  const m = st.settings || {}, on = m.on !== false, ir = m.ir || {}, comp = m.comp || {}, cb = Array.isArray(comp.bands) ? comp.bands : [];
+  const num = (v, def) => (typeof v === 'number' && Number.isFinite(v) ? v : def);
+  const bands = on ? (m.bands || []).filter(b => b && b.on !== false && m.bandsOn !== false && ['L', 'R', 'LR', 'M', 'S'].includes(b.ch) && (num(b.gain, 0) !== 0 || ['LP', 'HP', 'NOTCH', 'BP'].includes(b.type)))
+    .map(b => stageBand(b, b.ch)) : [];
+  return {
+    lib: st.lib, bypass: !dsp, bands, linear: on ? linear : [],
+    ir: { path: on && ir.on && typeof ir.path === 'string' ? ir.path : '', gain_db: clamp(num(ir.gain, 0), -24, 12) },
+    comp: {
+      enabled: on && !!comp.on, lo: clamp(num(comp.lo, 200), 40, 2000), hi: clamp(num(comp.hi, 3000), 500, 16000),
+      attack_ms: clamp(num(comp.attack, 10), 0.1, 200), release_ms: clamp(num(comp.release, 150), 5, 2000),
+      bands: [0, 1, 2].map(i => { const b = cb[i] || {}; return { thr_db: clamp(num(b.threshold, -24), -60, 0), ratio: clamp(num(b.ratio, 2), 1, 20), makeup_db: clamp(num(b.makeup, 0), -12, 12) }; }),
+    },
+    auto_preamp: m.autoPreamp !== false,
+    space: (() => {   // the virtual speakers (the module resolves the head's file into space.path)
+      const sp = m.space || {};
+      return {
+        enabled: on && !!sp.on && typeof sp.path === 'string' && sp.path !== '', hrtf: on && sp.on && typeof sp.path === 'string' ? sp.path : '',
+        angle: clamp(num(sp.angle, 30), 10, 60), room: clamp(num(sp.room, 0.3), 0, 1), amount: clamp(num(sp.amount, 0.4), 0, 1),
+        head: clamp(num(sp.size, 1), 0.8, 1.2), timbre: sp.timbre === 'speakers' ? 'speakers' : 'original',
+      };
+    })(),
+  };
+}
+
 function build(host, s, o, t) {
   const j = {};
   const dsd = exclusive(s) && (s.dsdMode === 'dop' || s.dop === true) ? 'dop' : 'pcm';   // the Mac has no native DSD
@@ -112,21 +152,47 @@ function build(host, s, o, t) {
     double_double: o.doubleDouble,
   };
 
-  // MIKU's DSP: EQ and crossfeed run in Daphne; balance / invert have no stage in the core
+  // MIKU's DSP: EQ (with loudness as two more shelves), crossfeed and the channel tools run in Daphne
   const d = s.dsp || {};
-  const dsp = !!d.enabled;
+  // compare: MIKU's "hold to hear the original": the processing off for the moment (the stage in bypass, its settings
+  // kept so nothing is rebuilt), the original played at the processed sound's loudness (Daphne's "match")
+  const cmp = !!(d.enabled && d.compare);
+  const dsp = !!d.enabled && !cmp;
   const bands = [];
-  if (dsp && d.eqOn)
+  const band = b => {
+    const type = bandType(b.type);
+    const q = type === 'LS' || type === 'HS' ? shelfSlope(+b.q || 0.707, +b.gain || 0) : +b.q || 0.707;
+    bands.push({ type, f: +b.fc || 1000, q: clamp(q, 0.05, 30), gain_db: +b.gain || 0, on: b.on !== false });
+  };
+  // an installed module's DSP stage (MIKU Pro DSP; MIKU's host.dspStage: { lib, settings, takesEq }) runs here from its
+  // library, after the channel tools and before the limiter, as in MIKU's own cores; with its linear-phase EQ it takes
+  // MIKU's EQ bands (the loudness shelves stay in Daphne's EQ)
+  const st = host.dspStage || null;
+  const staged = !!(st && st.lib), eqToStage = staged && !!st.takesEq, linear = [];
+  const isLpHp = t => ['LP', 'LPQ', 'HP', 'HPQ'].includes(String(t || 'PK').toUpperCase());
+  if ((dsp || cmp) && d.eqOn)
     for (const b of d.bands || []) {
-      const type = bandType(b.type);
-      const q = type === 'LS' || type === 'HS' ? shelfSlope(+b.q || 0.707, +b.gain || 0) : +b.q || 0.707;
-      bands.push({ type, f: +b.fc || 1000, q: clamp(q, 0.05, 30), gain_db: +b.gain || 0, on: b.on !== false });
+      if (!eqToStage) { if (dsp) band(b); }
+      else if (b.on !== false && (isLpHp(b.type) || Math.abs(+b.gain || 0) >= 1e-6)) linear.push(stageBand(b));
     }
-  j.eq = { enabled: dsp && !!d.eqOn && bands.length > 0, bands, preamp_db: dsp && !d.autoPreamp ? Math.min(0, +d.preampDb || 0) : 'auto' };
+  // loudness: MIKU's own shelves (Dsp.cs LoudnessBands): up to +8 dB at 100 Hz and +4 dB at 10 kHz
+  const ls = clamp(Number.isFinite(+d.loudness) ? +d.loudness : 50, 0, 100) / 100;
+  if (dsp && d.loudnessOn && ls > 0) { band({ type: 'LSC', fc: 100, gain: 8 * ls, q: 0.7 }); band({ type: 'HSC', fc: 10000, gain: 4 * ls, q: 0.7 }); }
+  j.eq = { enabled: dsp && bands.length > 0, bands, preamp_db: dsp && !d.autoPreamp ? Math.min(0, +d.preampDb || 0) : 'auto' };
   // MIKU's crossfeed feed (direct vs crossfed level in dB) → the mix amount k: k / (1 - k) = 10^(-feed / 20)
   const cf = d.crossfeed || {};
   const r = Math.pow(10, -(Number.isFinite(+cf.feed) ? +cf.feed : 4.5) / 20);
-  j.crossfeed = { enabled: dsp && !!cf.on, fc: clamp(+cf.fc || 700, 100, 3000), amount: clamp(r / (1 + r), 0, 1) };
+  // (Bauer's bs2b, as MIKU's own cores: the direct sound a shelf that keeps a centred sound's highs)
+  j.crossfeed = { enabled: dsp && !!cf.on, fc: clamp(+cf.fc || 700, 100, 3000), amount: clamp(r / (1 + r), 0, 1), model: 'bs2b' };
+  // mono / width, swap, balance, polarity, delay per channel, limiter (Daphne's channel stage)
+  j.channel = dsp ? {
+    width: clamp(Number.isFinite(+d.width) ? +d.width / 100 : 1, 0, 2), mono: !!d.mono, swap: !!d.swap,
+    balance: clamp(+d.balance || 0, -1, 1), invert: !!d.invert,
+    delay_l_ms: clamp(+d.delayL || 0, 0, 20), delay_r_ms: clamp(+d.delayR || 0, 0, 20), limiter: !!d.limiter,
+  } : { width: 1, mono: false, swap: false, balance: 0, invert: false, delay_l_ms: 0, delay_r_ms: 0, limiter: false };
+
+  if (staged) j.stage = stageOf(st, linear, dsp);
+  j.match = { measure: dsp, compare: cmp };
 
   const digital = volumeModeOf(s) === 'digital';
   const db = s.muted ? -120 : clamp(+s.volumeDb || 0, -120, 0);

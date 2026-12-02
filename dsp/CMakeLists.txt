@@ -3,9 +3,12 @@ add_library(daphne_dsp STATIC
     src/dd.cpp
     src/dd_conv.cpp
     src/fma.cpp
+    src/channel.cpp
+    src/match.cpp
     src/crossfeed.cpp
     src/downmix.cpp
     src/eq.cpp
+    src/external.cpp
     src/filter_design.cpp
     src/gain.cpp
     src/limiter.cpp

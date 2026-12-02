@@ -2,7 +2,9 @@ using System;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.IO;
 using Miku;
+using Miku.Audio;
 
 namespace DaphneMiku;
 
@@ -112,18 +114,38 @@ static class SettingsMap
             ["double_double"] = o.DoubleDouble,
         };
 
-        // MIKU's DSP: EQ and crossfeed run in Daphne; balance / invert have no stage in the core
+        // MIKU's DSP: EQ (with loudness as two more shelves), crossfeed and the channel tools run in Daphne
         var d = s.Dsp;
-        bool dsp = d != null && d.Enabled;
+        // Compare: MIKU's "hold to hear the original": the processing off for the moment (the stage in bypass, its
+        // settings kept so nothing is rebuilt), the original played at the processed sound's loudness (Daphne's "match")
+        bool cmp = d != null && d.Enabled && d.Compare;
+        bool dsp = d != null && d.Enabled && !cmp;
         var bands = new JsonArray();
-        if (dsp && d.EqOn)
+        void Band(string t, double fc, double gain, double q0, bool on)
+        {
+            string type = t switch { "LSC" or "LS" => "LS", "HSC" or "HS" => "HS", "LP" => "LP", "HP" => "HP", _ => "PK" };
+            double q = type is "LS" or "HS" ? ShelfSlope(q0, gain) : q0;
+            bands.Add(new JsonObject { ["type"] = type, ["f"] = fc, ["q"] = Math.Clamp(q, 0.05, 30), ["gain_db"] = gain, ["on"] = on });
+        }
+        // an installed module's DSP stage (MIKU.Extensibility IDspStageProvider: MIKU Pro DSP) runs here from its library,
+        // after the channel tools and before the limiter, as in MIKU's own cores; with its linear-phase EQ it takes
+        // MIKU's EQ bands (the loudness shelves stay in Daphne's EQ)
+        var sp = DspProcessor.StageProvider;
+        string lib = sp?.NativeLibrary;
+        bool staged = !string.IsNullOrEmpty(lib) && File.Exists(lib);
+        bool eqToStage = staged && sp.TakesHostEq;
+        var linear = new JsonArray();
+        if ((dsp || cmp) && d.EqOn)
             foreach (var b in d.Bands)
             {
-                string type = b.Type switch { "LSC" => "LS", "HSC" => "HS", "LP" => "LP", "HP" => "HP", _ => "PK" };
-                double q = type is "LS" or "HS" ? ShelfSlope(b.Q, b.Gain) : b.Q;
-                bands.Add(new JsonObject { ["type"] = type, ["f"] = b.Fc, ["q"] = Math.Clamp(q, 0.05, 30), ["gain_db"] = b.Gain, ["on"] = b.On });
+                if (!eqToStage) { if (dsp) Band(b.Type, b.Fc, b.Gain, b.Q, b.On); }
+                else if (b.On && ((b.Type ?? "PK").ToUpperInvariant() is "LP" or "LPQ" or "HP" or "HPQ" || Math.Abs(b.Gain) >= 1e-6))
+                    linear.Add(StageBand(b.Type, b.Fc, b.Gain, b.Q, null));
             }
-        var eq = new JsonObject { ["enabled"] = dsp && d.EqOn && bands.Count > 0, ["bands"] = bands };
+        // loudness: MIKU's own shelves (Dsp.cs LoudnessBands): up to +8 dB at 100 Hz and +4 dB at 10 kHz
+        double ls = Math.Clamp(d?.Loudness ?? 50, 0, 100) / 100;
+        if (dsp && d.LoudnessOn && ls > 0) { Band("LSC", 100, 8 * ls, 0.7, true); Band("HSC", 10000, 4 * ls, 0.7, true); }
+        var eq = new JsonObject { ["enabled"] = dsp && bands.Count > 0, ["bands"] = bands };
         eq["preamp_db"] = dsp && !d.AutoPreamp ? JsonValue.Create(Math.Min(0, d.PreampDb)) : JsonValue.Create("auto");
         j["eq"] = eq;
         // MIKU's crossfeed feed (direct vs crossfed level in dB) → the mix amount k: k / (1 - k) = 10^(-feed / 20)
@@ -131,7 +153,19 @@ static class SettingsMap
         j["crossfeed"] = new JsonObject
         {
             ["enabled"] = dsp && d.Crossfeed.On, ["fc"] = Math.Clamp(d?.Crossfeed?.Fc ?? 700, 100, 3000), ["amount"] = Math.Clamp(r / (1 + r), 0, 1),
+            ["model"] = "bs2b",   // Bauer's, as MIKU's own cores: the direct sound a shelf that keeps a centred sound's highs
         };
+        // mono / width, swap, balance, polarity, delay per channel, limiter (Daphne's channel stage)
+        j["channel"] = new JsonObject
+        {
+            ["width"] = dsp ? Math.Clamp(d.Width / 100, 0, 2) : 1.0, ["mono"] = dsp && d.Mono, ["swap"] = dsp && d.Swap,
+            ["balance"] = dsp ? Math.Clamp(d.Balance, -1, 1) : 0.0, ["invert"] = dsp && d.Invert,
+            ["delay_l_ms"] = dsp ? Math.Clamp(d.DelayL, 0, 20) : 0.0, ["delay_r_ms"] = dsp ? Math.Clamp(d.DelayR, 0, 20) : 0.0,
+            ["limiter"] = dsp && d.Limiter,
+        };
+
+        if (staged) j["stage"] = Stage(lib, sp.NativeSettings, linear, dsp);
+        j["match"] = new JsonObject { ["measure"] = dsp, ["compare"] = cmp };
 
         // volume: digital in the core (also on ASIO); hardware volume is set on the endpoint by the extension (fixed here)
         bool digital = s.VolumeMode == "digital" && !hardwareVolume;
@@ -141,6 +175,80 @@ static class SettingsMap
         j["dsd_modulator"] = new JsonObject { ["order"] = o.Order, ["osr"] = o.Osr };
         j["design"] = new JsonObject { ["threads"] = o.Threads, ["cache_limit_mb"] = o.CacheLimitMb };
         return j.ToJsonString();
+    }
+
+    /// <summary>slope: a per-channel LP / HP's dB per octave; other than 12 it goes as LPN / HPN with the slope for q.</summary>
+    static JsonObject StageBand(string type, double fc, double gain, double q, string ch, double slope = 12)
+    {
+        string t = (type ?? "PK").ToUpperInvariant() switch
+        {
+            "LS" or "LSC" => "LSC", "HS" or "HSC" => "HSC", "LP" or "LPQ" => "LP", "HP" or "HPQ" => "HP",
+            "NOTCH" when ch != null => "NOTCH", "BP" when ch != null => "BP", "TILT" when ch != null => "TILT", _ => "PK",
+        };
+        double qq = Math.Clamp(q <= 0 ? 0.707 : q, 0.05, 40);
+        if (ch != null && t is "LP" or "HP" && slope != 12) { t += "N"; qq = Math.Clamp(Math.Round(slope / 6) * 6, 6, 96); }
+        var b = new JsonObject
+        {
+            ["type"] = t, ["f"] = Math.Clamp(fc, 1, 100000), ["q"] = qq, ["gain_db"] = Math.Clamp(gain, -30, 30),
+        };
+        if (ch != null) b["ch"] = ch;
+        return b;
+    }
+
+    /// <summary>The module's settings (its NativeSettings: MIKU Pro DSP's JSON) as Daphne's "stage"; bypass while MIKU's DSP is off.</summary>
+    static JsonObject Stage(string lib, string settings, JsonArray linear, bool dsp)
+    {
+        JsonNode m = null;
+        try { m = JsonNode.Parse(string.IsNullOrEmpty(settings) ? "{}" : settings); } catch (JsonException) { }
+        static double Num(JsonNode n, string key, double def) => n?[key] is JsonValue v && v.TryGetValue(out double x) && double.IsFinite(x) ? x : def;
+        static bool Flag(JsonNode n, string key, bool def) => n?[key] is JsonValue v && v.TryGetValue(out bool x) ? x : def;
+        static string Text(JsonNode n, string key) => n?[key] is JsonValue v && v.TryGetValue(out string x) ? x : "";
+        bool on = Flag(m, "on", true);
+        var bands = new JsonArray();
+        if (on && Flag(m, "bandsOn", true) && m?["bands"] is JsonArray list)
+            foreach (var b in list)
+            {
+                string ch = Text(b, "ch").ToUpperInvariant(), type = Text(b, "type").ToUpperInvariant();
+                double gain = Num(b, "gain", 0);
+                if (!Flag(b, "on", true) || ch is not ("L" or "R" or "LR" or "M" or "S") || (gain == 0 && type is not ("LP" or "HP" or "NOTCH" or "BP"))) continue;
+                bands.Add(StageBand(type, Num(b, "fc", 1000), gain, Num(b, "q", 0.707), ch, Num(b, "slope", 12)));
+            }
+        var ir = m?["ir"]; var comp = m?["comp"];
+        var cb = new JsonArray();
+        for (int i = 0; i < 3; i++)
+        {
+            var b = comp?["bands"] is JsonArray a && i < a.Count ? a[i] : null;
+            cb.Add(new JsonObject { ["thr_db"] = Math.Clamp(Num(b, "threshold", -24), -60, 0), ["ratio"] = Math.Clamp(Num(b, "ratio", 2), 1, 20), ["makeup_db"] = Math.Clamp(Num(b, "makeup", 0), -12, 12) });
+        }
+        return new JsonObject
+        {
+            ["lib"] = lib, ["bypass"] = !dsp,
+            ["bands"] = bands, ["linear"] = on ? linear : new JsonArray(),
+            ["ir"] = new JsonObject { ["path"] = on && Flag(ir, "on", false) ? Text(ir, "path") : "", ["gain_db"] = Math.Clamp(Num(ir, "gain", 0), -24, 12) },
+            ["comp"] = new JsonObject
+            {
+                ["enabled"] = on && Flag(comp, "on", false), ["lo"] = Math.Clamp(Num(comp, "lo", 200), 40, 2000), ["hi"] = Math.Clamp(Num(comp, "hi", 3000), 500, 16000),
+                ["attack_ms"] = Math.Clamp(Num(comp, "attack", 10), 0.1, 200), ["release_ms"] = Math.Clamp(Num(comp, "release", 150), 5, 2000), ["bands"] = cb,
+            },
+            ["auto_preamp"] = Flag(m, "autoPreamp", true),
+            ["space"] = Space(m?["space"], on),
+        };
+    }
+
+    /// <summary>The module's virtual speakers as the stage's "space" (the module resolves the head's file into space.path).</summary>
+    static JsonObject Space(JsonNode sp, bool on)
+    {
+        static double Num(JsonNode n, string key, double def) => n?[key] is JsonValue v && v.TryGetValue(out double x) && double.IsFinite(x) ? x : def;
+        static string Text(JsonNode n, string key) => n?[key] is JsonValue v && v.TryGetValue(out string x) ? x : "";
+        bool en = on && sp?["on"] is JsonValue o && o.TryGetValue(out bool b) && b;
+        string path = en ? Text(sp, "path") : "";
+        return new JsonObject
+        {
+            ["enabled"] = en && path.Length > 0, ["hrtf"] = path,
+            ["angle"] = Math.Clamp(Num(sp, "angle", 30), 10, 60), ["room"] = Math.Clamp(Num(sp, "room", 0.3), 0, 1),
+            ["amount"] = Math.Clamp(Num(sp, "amount", 0.4), 0, 1), ["head"] = Math.Clamp(Num(sp, "size", 1), 0.8, 1.2),
+            ["timbre"] = Text(sp, "timbre") == "speakers" ? "speakers" : "original",
+        };
     }
 
     /// <summary>MIKU's shelf Q → the RBJ shelf slope S that Daphne's LS / HS take (1/Q² = (A + 1/A)(1/S − 1) + 2).</summary>

@@ -2,7 +2,8 @@
 // The processing chain for one track:
 //
 //   decoder -> downmix / mono duplication (source channels != device channels)
-//           -> gain (volume + headroom) -> crossfeed -> EQ          all at the source rate
+//           -> gain (volume + headroom) -> crossfeed -> EQ -> channel tools     all at the source rate
+//              [-> the host's stage (settings "stage", a shared library) -> the channel limiter]
 //           -> pcm core: resampler to the device rate (a copy at the source rate without apodizing)
 //              dsd core: the same filter to 705.6 / 768 kHz, then the modulator's input limiter;
 //                        the chain ends in PCM, the player's DsdEncoder modulates
@@ -26,8 +27,12 @@
 namespace daphne::dsp {
 class Gain;
 class Crossfeed;
+class Channel;
+class External;
 class Peq;
 class Quantizer;
+class MatchOut;
+struct MatchState;
 }  // namespace daphne::dsp
 
 namespace daphne {
@@ -104,7 +109,12 @@ private:
     dsp::Gain* gain_ = nullptr;
     dsp::Crossfeed* xf_ = nullptr;
     dsp::Peq* peq_ = nullptr;
+    dsp::Channel* chan_ = nullptr;
+    dsp::External* stage_ = nullptr;   // the host's stage (settings "stage"), then its own limiter block
+    dsp::Channel* lim_ = nullptr;
     dsp::Quantizer* quant_ = nullptr;
+    std::shared_ptr<dsp::MatchState> match_;   // the A/B loudness match (settings "match"): MatchIn after the volume, MatchOut after the processing
+    dsp::MatchOut* match_out_ = nullptr;
     int64_t clips_taken_ = 0;
 };
 
