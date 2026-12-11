@@ -45,7 +45,7 @@ process (`daphne-helper`), and includes an extension module for the
 
 ## Signal chain
 
-Every stage below is documented, with its measurements, in [`doc/`](doc) (N0–N25, in Chinese; open work in N26; what each platform does in edge cases in N27); the standards, papers and books each design rests on are listed in [`doc/參考文獻.md`](doc/參考文獻.md).
+Every stage below is documented, with its measurements, in [`doc/`](doc) (N0–N25 and N29, in Chinese; open work in N26; what each platform does in edge cases in N27; the channel tools, the host stage and the A/B loudness match in N29); the standards, papers and books each design rests on are listed in [`doc/參考文獻.md`](doc/參考文獻.md).
 
 ```mermaid
 flowchart TD
@@ -56,17 +56,20 @@ flowchart TD
     N3 -->|device takes DSD: sent as is| N20
     N2 --> N5["N5 downmix<br/>BS.775-based, more than 2 channels"]
     subgraph SR [at the source rate]
-        N15["N15 gain<br/>volume + ReplayGain headroom"] --> N16[N16 crossfeed] --> N17[N17 parametric EQ]
+        N15["N15 gain<br/>volume + ReplayGain headroom"] --> MI["N29 A/B match in"] --> N16["N16 crossfeed<br/>mix or bs2b"] --> N17[N17 parametric EQ]
+        N17 --> CH["N29 channel tools<br/>width · mono · swap · balance · polarity · delay · limiter"]
+        CH -->|"host stage set"| ST["N29 host stage<br/>prodsp C ABI library"] --> CL["N29 channel limiter<br/>−1 dBFS"] --> MO["N29 A/B match out"]
+        CH -->|no host stage| MO
     end
     N5 --> N15
-    N17 --> N6{"N6 core"}
+    MO --> N6{"N6 core"}
     N6 -->|pcm| RS["N6 resampler<br/>polyphase overlap-save FFT<br/>skipped at 1x without apodizing"]
     N6 -->|dsd| PF["N18 pre-filter + limiter<br/>→ 705.6 / 768 kHz"]
     D["N7 filter design<br/>N8 double-double"] -.-> RS
     D -.-> PF
     RS --> LIM["N18 limiter<br/>DSD-to-PCM sources only"] --> N21["N21 final quantization<br/>TPDF, device word length<br/>skipped when bit-perfect"] --> N22["N22 device format conversion"]
     PF --> N19["N19 DSD modulator<br/>1-bit CIFF, order 5 / 8"] --> N20["N20 DSD packing<br/>DoP or native DSD, lead-in silence"]
-    N22 --> N23["N23 ring buffer + feeder<br/>lock-free, about 0.5 s"]
+    N22 --> N23["N23 ring buffer + feeder<br/>lock-free, capacity about 0.5 s,<br/>filled to about 150 ms for files"]
     N20 --> N23
     N23 --> N24["N24 output<br/>WASAPI exclusive / shared · ASIO"] --> DAC
 ```
@@ -76,12 +79,15 @@ flowchart TD
 | **Decode** (N1–N3) | dr_wav / dr_flac / minimp3 for WAV, AIFF, FLAC and MP3; FFmpeg for everything else (AAC, ALAC, Opus, …), with MP4 gapless trimming. DSF and DFF (uncompressed) are read natively; the DSF block padding and trailing tags are never played. |
 | **Downmix** (N5) | Multichannel to stereo with the ITU-R BS.775 centre / surround coefficients, plus the LFE at −6 dB (not part of BS.775) and a scale that keeps one full-scale channel from clipping. |
 | **Gain** (N15) | Digital volume plus per-track ReplayGain headroom, in one gliding gain stage. |
-| **Crossfeed** (N16) | Each side gets the other through a one-pole low-pass (100–3000 Hz), so a centred sound keeps its level. `"model": "bs2b"`: Bauer's bs2b (the direct sound a shelf that keeps a centred sound's highs), as MIKU's own crossfeed. |
-| **Parametric EQ** (N17) | Peaking, shelving, low- and high-pass biquads at the source rate, with an automatic preamp. Changes glide or crossfade. |
+| **Crossfeed** (N16) | Each side gets the other through a one-pole low-pass (100–3000 Hz), so a centred sound keeps its level. `"model": "bs2b"`: Bauer's bs2b (the direct sound a shelf that keeps a centred sound's highs), as MIKU's own crossfeed; MIKU always sends bs2b. |
+| **Parametric EQ** (N17) | Peaking, shelving, low- and high-pass biquads at the source rate, with a volume-aware automatic preamp (it lowers only what the digital volume has not already taken off, and comes back when the volume goes up). Changes glide or crossfade. |
+| **Channel tools** (N29) | Stereo width (mono at 0, up to 2), left-right swap, balance, polarity, a delay per channel (up to 20 ms) and a −1 dBFS peak limiter, after the EQ. Changes ramp; a width above 1 is scaled down by the automatic preamp so it does not clip. |
+| **Host stage** (N29) | A processing stage from a shared library with the prodsp C ABI (`dsp/include/daphne/dsp/prodsp.h`), loaded by path for a host that adds its own DSP (MIKU's DSP modules). Configured on a thread of its own; its delay is counted; the channel limiter follows it. |
+| **A/B loudness match** (N29) | For a host's "hold to hear the original": the K-weighted (BS.1770) loudness going into and coming out of the processing is followed, and while comparing the original plays at the processed loudness (±24 dB, limited at −1 dBFS when raised). |
 | **Resampler** (N6–N8) | Integer-ratio polyphase FIR upsampling to 2x, the family maximum, or a fixed rate. Taps from 16 to 1,048,576; phase from linear (α 0) to minimum (α 1); apodizing removes the recording's own ringing (pass band to 0.4535 fs, i.e. 20 kHz at 44.1 kHz). |
 | **Modulator** (N18–N19) | The same filter upsamples to 705.6 / 768 kHz, a limiter keeps the input at 0.85 of the loop's stable maximum, and the 1-bit loop runs at 44.1 kHz × 64 … 1024 (one thread per channel). |
 | **Quantization** (N21) | TPDF dither to the device word length, applied only when the samples were changed. No noise shaping. |
-| **Output** (N23–N24) | A lock-free ring feeds the device callback. WASAPI exclusive is event-driven and negotiates the widest format the device takes; ASIO handles every PCM sample type and native DSD, reopens on driver resets, and never ends native DSD with a switch to PCM. Core Audio (macOS) plays shared or exclusive (hog mode), sets the device's rate and, exclusive, its widest integer format, and sends DSD as DoP. |
+| **Output** (N23–N24) | A lock-free ring (capacity about 0.5 s; a file fills it to about 150 ms so a DSP change is heard soon, and to its whole capacity after an underrun) feeds the device callback. WASAPI exclusive is event-driven and negotiates the widest format the device takes; ASIO handles every PCM sample type and native DSD, reopens on driver resets, and never ends native DSD with a switch to PCM. Core Audio (macOS) plays shared or exclusive (hog mode), sets the device's rate and, exclusive, its widest integer format, and sends DSD as DoP. |
 
 ## Building
 

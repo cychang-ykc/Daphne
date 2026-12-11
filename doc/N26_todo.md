@@ -11,7 +11,8 @@
 - **Windows 上的小項目**：
   - 本分支與 `main` 的效能比較（`parallel_for` 的 worker 優先權在 Windows 改成三級，原本照抄建立者的確切值），用最重的設定比較 underrun 數與設計時間。
   - `decode-test --md5`（內建 MD5，取代 BCrypt）與 `main` 的結果逐檔比對。
-  - 含中文、emoji、超過 260 字元的實際檔名播放（孤立 surrogate 已有單元測試）。
+  - 含中文、emoji 的實際檔名播放（孤立 surrogate 已有單元測試）。
+  - 超過 260 字元的實際檔名播放：長路徑已有單元測試（`platform::long_path`、超過 260 字元的 WAV 逐位元解碼、DSF 開啟並播放，N25「長路徑」）；實機播放（使用者的 SACD rip，262 字元的 DSF）待確認。
 - **8 階 DSD64 的最佳化 NTF 在實機上**（N19）：處理鏈中量測與單元測試都通過。
   - [x] DoP 實機播放（2026-10-22，Audiobyte USB Driver 1.0.62，WASAPI 獨佔，`0f96912`）：48 kHz / 96 kHz 24-bit FLAC 各 20 s，131072 taps、double-double，176.4 kHz DoP → DSD64；underrun 0、event timeout 0、clipped 0，聽感正常。
   - [ ] 原生 DSD（ASIO）播放。
@@ -98,6 +99,10 @@
 - worker 優先權沒有在建立時決定：每個重新取樣器有自己的 `WorkerPool`，背景預熱（N4）時替普通執行緒工作，換上之後替處理執行緒工作。改成 `run()` 記下呼叫者是否在 `RealtimeScope` 內（新的 `platform::in_realtime_scope()`，thread_local），worker 只在這個狀態改變時進入 / 離開 `RealtimeHelperScope`。這是三個平台共用的程式：Linux 的 worker 因此也會跟著拿 `SCHED_FIFO`（沒有權限時維持原狀），兩核心機器的實測仍待步驟 6；macOS 的 worker 拿 time-constraint，與 `RealtimeScope` 一起在步驟 7 重新檢查。
 
 ## 已知問題（暫不處理）
+
+- **短環形緩衝的第一次 underrun**（PR #85，N4「環形緩衝的填入量」）：檔案播放的環只填約 150 ms（一個讀取區塊 + 一個裝置緩衝），第一次 underrun 一定會斷音一次，之後才改用整個環（約 0.5 s）。需要在較慢的電腦、很長的濾波器（例如 131072 taps 以上的升頻）與 DSD 路徑（dsd 核心、DSD 轉 PCM）上實際量測，再決定是否要對這些情況一開始就維持 0.5 s。
+- **外部模組的閒置回報**（N29）：`External::is_identity()` 在 `set_params()` 收到新參數時就回報閒置（bypass 或什麼都沒開），模組還在切換或淡出時，報告會短暫顯示沒有 DSP（MIKU 的 DSP 標示提早熄滅、bit-perfect 提早出現）。可以比照 `Peq` 等區塊，淡出結束才回報閒置。
+- **已發行的外部模組改用 `prodsp.h`**（N29）：MIKU Pro DSP / De-Asspy 目前各自定義介面結構。應改為 include 共用的 `dsp/include/daphne/dsp/prodsp.h`，函式型別才與主程式呼叫的完全相同（UBSan 的 function 檢查）；位元組排列已由 `tests/test_external.cpp` 的排列測試保證與舊版相容，改用之後不需要重新協調 ABI。
 
 - **Vorbis 的搜尋偶爾不精確**：Linux 上 20 秒的 Vorbis 檔隨機 seek 300 次後讀 4096 frames，與整檔解碼比對有 3 次不同（main 與預讀相同，其他格式 0 次）。原因未查（FFmpeg 解碼器提前 4096 frames 起解，見 N2）。
 - **處理執行緒的 sleep 輪詢**（環滿時 2 ms、排空時 5 ms、等待裝置的迴圈）：之後改成事件等待。
