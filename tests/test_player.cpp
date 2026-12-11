@@ -1657,3 +1657,38 @@ TEST_CASE("Player: a reopen while paused keeps the position", "[player]") {
     CHECK(r.ended);
     CHECK(r.dev->opens.size() == 2);
 }
+
+#ifdef _WIN32
+// A DSF whose path is past MAX_PATH (260 characters) opens (the DSD file reader) and plays through the player. MIKU
+// does not declare longPathAware, so without \\?\ the file was refused: "load failed (-3): cannot open the file" (an
+// SACD rip at 262 characters).
+TEST_CASE("a DSF whose path is past MAX_PATH opens and plays", "[player][dsd][windows]") {
+    using test::win_prefixed;
+    std::error_code ec;
+    const auto top = test::temp_path("daphne_long_path_dsf");
+    std::filesystem::remove_all(win_prefixed(top), ec);
+    auto dir = top;
+    while (dir.native().size() < 270) dir /= "a folder name long enough to take the path past MAX_PATH";
+    std::filesystem::create_directories(win_prefixed(dir));
+    const auto src = write_dsf("daphne_long_path_src.dsf", 2822400 / 8 / 2 / 5);   // 0.1 s per channel
+    const auto path = dir / "track.dsf";
+    REQUIRE(path.native().size() > 260);
+    std::filesystem::copy_file(src, win_prefixed(path), std::filesystem::copy_options::overwrite_existing);
+    {
+        auto d = daphne::make_dsd_pcm_decoder(0, 24);
+        std::string e;
+        INFO(e);
+        REQUIRE(d->open(path, &e));
+        CHECK(d->info().frames > 0);
+    }
+    Rig r;
+    Settings s;
+    s.output.dsd_lead_in_ms = 20;
+    REQUIRE(r.start(platform::path_to_utf8(path), s));
+    r.finish();
+    CHECK(r.ended);
+    r.player.reset();
+    std::filesystem::remove(src, ec);
+    std::filesystem::remove_all(win_prefixed(top), ec);
+}
+#endif

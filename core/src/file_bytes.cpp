@@ -44,7 +44,7 @@ class Reader {
 public:
     explicit Reader(const std::filesystem::path& path) {
 #ifdef _WIN32
-        h_ = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        h_ = CreateFileW(platform::long_path(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                          FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
 #else
         f_ = platform::open_file(path, "rb");
@@ -260,7 +260,7 @@ size_t FileBytes::read(int64_t off, void* dst, size_t n) {
 static int64_t growing_size(const std::filesystem::path& path) {
     std::filesystem::path g = path;
     g += ".growing";
-    std::ifstream in(g);
+    std::ifstream in(platform::long_path(g));
     long long n = 0;
     return in && (in >> n) && n > 0 ? static_cast<int64_t>(n) : 0;
 }
@@ -268,7 +268,7 @@ static int64_t growing_size(const std::filesystem::path& path) {
 std::shared_ptr<FileBytes> FileBytes::open(const std::filesystem::path& path) {
     std::error_code ec;
     const int64_t full = growing_size(path);   // a file still being written: its whole size (file_bytes.h)
-    const auto size = full > 0 ? static_cast<uintmax_t>(full) : std::filesystem::file_size(path, ec);
+    const auto size = full > 0 ? static_cast<uintmax_t>(full) : std::filesystem::file_size(platform::long_path(path), ec);
     if (ec || size == 0) return nullptr;
     auto f = std::make_shared<Reader>(path);
     if (!*f) return nullptr;
@@ -279,7 +279,7 @@ std::shared_ptr<FileBytes> FileBytes::open(const std::filesystem::path& path) {
     s->buf.reset(new (std::nothrow) uint8_t[static_cast<size_t>(s->cap)]);
     if (!s->buf) return nullptr;
     s->name = platform::path_to_utf8(path.filename());
-    if (full > 0) { s->growing = path; s->growing += ".growing"; }
+    if (full > 0) { s->growing = path; s->growing += ".growing"; s->growing = platform::long_path(s->growing); }
     std::thread([s, f] { load(s, f); }).detach();
     return std::shared_ptr<FileBytes>(new FileBytes(s));
 }

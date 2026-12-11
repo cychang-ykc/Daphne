@@ -9,6 +9,7 @@
 #include <dr_libs/dr_wav.h>
 
 #include "daphne/engine/decoder.h"
+#include "daphne/platform/platform.h"
 #include "test_util.h"
 
 namespace {
@@ -190,3 +191,46 @@ TEST_CASE("FFmpeg decodes what dr_wav decodes, sample for sample", "[decoder][ff
     f.reset();
     std::filesystem::remove(p);
 }
+
+// A path of 248 characters or more gets \\?\ in front on Windows (the file functions refuse a longer one otherwise);
+// shorter paths, paths already in that form and every path elsewhere stay as they are.
+TEST_CASE("long_path: the long-path prefix in front of a long path only (Windows)", "[platform]") {
+    using daphne::platform::long_path;
+    const std::filesystem::path shortp = "C:/music/a.flac";
+    CHECK(long_path(shortp) == shortp);
+#ifdef _WIN32
+    const std::wstring dir = L"C:\\" + std::wstring(260, L'a');
+    CHECK(long_path(dir + L"\\x.dsf").native() == L"\\\\?\\" + dir + L"\\x.dsf");
+    CHECK(long_path(L"C:/" + std::wstring(260, L'a') + L"/x.dsf").native() == L"\\\\?\\" + dir + L"\\x.dsf");   // forward slashes become backslashes
+    CHECK(long_path(dir + L"\\b\\..\\x.dsf").native() == L"\\\\?\\" + dir + L"\\x.dsf");                    // .. resolved
+    const std::wstring unc = L"\\\\server\\share\\" + std::wstring(260, L'a');
+    CHECK(long_path(unc).native() == L"\\\\?\\UNC\\server\\share\\" + std::wstring(260, L'a'));
+    const std::wstring pre = L"\\\\?\\" + dir;
+    CHECK(long_path(pre).native() == pre);
+#else
+    const std::filesystem::path longp = "/" + std::string(300, 'a');
+    CHECK(long_path(longp) == longp);
+#endif
+}
+
+#ifdef _WIN32
+// A file whose path is past MAX_PATH (260 characters): MIKU does not declare longPathAware, so without \\?\ the file
+// functions refused it (a DSF at 262 characters: "cannot open the file").
+TEST_CASE("a WAV whose path is past MAX_PATH opens and decodes bit-exactly", "[decoder][windows]") {
+    using test::win_prefixed;
+    std::error_code ec;
+    const auto top = temp_path("daphne_long_path_wav");
+    std::filesystem::remove_all(win_prefixed(top), ec);
+    auto dir = top;
+    while (dir.native().size() < 270) dir /= "a folder name long enough to take the path past MAX_PATH";
+    std::filesystem::create_directories(win_prefixed(dir));
+    const auto src = temp_path("daphne_long_path_src.wav");
+    const auto want = write_int_wav(src, 16, 4410);
+    const auto path = dir / "track.wav";
+    REQUIRE(path.native().size() > 260);
+    std::filesystem::copy_file(src, win_prefixed(path), std::filesystem::copy_options::overwrite_existing);
+    check_exact(path, 16, want);
+    std::filesystem::remove(src, ec);
+    std::filesystem::remove_all(win_prefixed(top), ec);
+}
+#endif

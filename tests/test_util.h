@@ -36,6 +36,14 @@ inline void set_env(const char* name, const std::filesystem::path* value) {
 #endif
 }
 
+#ifdef _WIN32
+// An absolute path with \\?\ in front, made here, not by platform::long_path: the long-path tests set their files up
+// with it, so that only the code under test decides whether a long path opens.
+inline std::filesystem::path win_prefixed(const std::filesystem::path& p) {
+    return std::filesystem::path(L"\\\\?\\" + std::filesystem::absolute(p).lexically_normal().native());
+}
+#endif
+
 inline bool wav_write_open(drwav* w, const std::filesystem::path& p, const drwav_data_format* fmt) {
 #ifdef _WIN32
     return drwav_init_file_write_w(w, p.c_str(), fmt, nullptr);

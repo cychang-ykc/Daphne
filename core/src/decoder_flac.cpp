@@ -8,6 +8,7 @@
 
 #include "daphne/engine/decoder.h"
 #include "daphne/engine/file_bytes.h"
+#include "daphne/platform/platform.h"
 
 namespace daphne {
 namespace {
@@ -25,7 +26,7 @@ public:
             f_ = drflac_open(on_read, on_seek, on_tell, &cur_, nullptr);
         } else {
 #ifdef _WIN32
-            f_ = drflac_open_file_w(path.c_str(), nullptr);
+            f_ = drflac_open_file_w(platform::long_path(path).c_str(), nullptr);   // past MAX_PATH too
 #else
             f_ = drflac_open_file(path.c_str(), nullptr);
 #endif
