@@ -12,6 +12,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <random>
 #include <future>
 #include <thread>
@@ -409,32 +410,46 @@ TEST_CASE("Player: a seek while the next track is decoded ahead goes back into t
     // again (the file went away), the playback fails instead of playing the next track at that position.
     for (const bool gone : {false, true}) {
         INFO((gone ? "the track cannot be opened again" : "the track opens again"));
-        Rig r;
-        r.dev->speed = 1.0;
         const auto a = int24_noise(44100, 2, 2 * 44100, 5);
-        r.sources["b"] = int24_noise(44100, 2, 44100, 6);
         std::atomic<bool> a_read{false}, a_gone{false};
-        PlayerDeps d = r.deps();
-        d.open_decoder = [&, inner = d.open_decoder](const std::filesystem::path& p, std::string* e) -> std::unique_ptr<Decoder> {
-            if (platform::path_to_utf8(p) != "a") return inner(p, e);
-            if (a_gone) {
-                if (e) *e = "the file is gone";
-                return nullptr;
-            }
-            return std::make_unique<EndFlagDecoder>(a, &a_read);
-        };
-        Settings s;
-        s.output.rate = "native";
-        r.player = std::make_unique<Player>(d);
-        std::string e;
-        REQUIRE(r.player->start(platform::path_from_utf8("a"), s, OutputChoice{}, r.callbacks(), &e, 0.0));
-        r.player->set_next(platform::path_from_utf8("b"));
-        const auto t0 = std::chrono::steady_clock::now();
-        while (!a_read && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5))
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        REQUIRE(a_read);
-        sleep_s(0.02);   // the decoder has moved on to "b"; "a" is still heard for what the ring holds (at least 150 ms)
-        REQUIRE(r.player->position_seconds() < 1.95);
+        // The seek must come while "a" is still heard: the decoder reaches the end of "a" ~0.13 s before that (the
+        // file ring, at least 150 ms), and a slow machine (CI) can sleep past it. That is the test's setup, not the
+        // behaviour under test, so a late start is played again (at most 5 times); a ring that is too short misses
+        // every time and still fails.
+        std::optional<Rig> rig;
+        auto t0 = std::chrono::steady_clock::now();
+        bool in_time = false;
+        for (int attempt = 0; attempt < 5 && !in_time; ++attempt) {
+            if (rig) rig->player.reset();   // a late start: stopped before its Rig goes
+            a_read = false;
+            rig.emplace();
+            rig->dev->speed = 1.0;
+            rig->sources["b"] = int24_noise(44100, 2, 44100, 6);
+            PlayerDeps d = rig->deps();
+            d.open_decoder = [&, inner = d.open_decoder](const std::filesystem::path& p, std::string* e) -> std::unique_ptr<Decoder> {
+                if (platform::path_to_utf8(p) != "a") return inner(p, e);
+                if (a_gone) {
+                    if (e) *e = "the file is gone";
+                    return nullptr;
+                }
+                return std::make_unique<EndFlagDecoder>(a, &a_read);
+            };
+            Settings s;
+            s.output.rate = "native";
+            rig->player = std::make_unique<Player>(d);
+            std::string e;
+            REQUIRE(rig->player->start(platform::path_from_utf8("a"), s, OutputChoice{}, rig->callbacks(), &e, 0.0));
+            rig->player->set_next(platform::path_from_utf8("b"));
+            t0 = std::chrono::steady_clock::now();
+            while (!a_read && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5))
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            REQUIRE(a_read);
+            sleep_s(0.02);   // the decoder has moved on to "b"; "a" is still heard for what the ring holds
+            in_time = rig->player->position_seconds() < 1.95;
+            if (!in_time) WARN("started late (attempt " << attempt + 1 << "): at " << rig->player->position_seconds() << " s");
+        }
+        REQUIRE(in_time);
+        Rig& r = *rig;
         a_gone = gone;
         const size_t before = r.dev->samples32().size() / 2;   // frames played before the seek
         r.player->seek(0.5);
