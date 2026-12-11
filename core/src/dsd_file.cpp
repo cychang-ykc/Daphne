@@ -97,7 +97,7 @@ bool DsdFile::open(const std::filesystem::path& path, std::string* error) {
     info_ = DsdInfo{};
     f_ = platform::open_file(path, "rb");
     std::error_code ec;
-    const auto size = std::filesystem::file_size(path, ec);
+    const auto size = std::filesystem::file_size(platform::long_path(path), ec);
     file_size_ = ec ? -1 : static_cast<int64_t>(size);
     if (!f_) {
         if (error) *error = "cannot open the file";

@@ -79,8 +79,14 @@ std::optional<std::string> get_env(const char* name);
 // The per-user cache root: Windows %LOCALAPPDATA%, macOS ~/Library/Caches, Linux $XDG_CACHE_HOME or
 // ~/.cache. Empty when none can be found.
 std::filesystem::path user_cache_dir();
-// fopen with a path in the OS's own encoding (UTF-16 on Windows, UTF-8 elsewhere); mode as fopen's.
+// fopen with a path in the OS's own encoding (UTF-16 on Windows, UTF-8 elsewhere); mode as fopen's. Past MAX_PATH
+// too (long_path).
 FILE* open_file(const std::filesystem::path& p, const char* mode);
+// Windows: a path of 248 characters or more as the file functions take it past MAX_PATH (260): absolute, normalized,
+// with \\?\ (\\?\UNC\ for \\server\share) in front. Without it they refuse a longer path unless the process
+// declares longPathAware and the user turned long paths on (MIKU's does not: a DSF whose path is 262 characters long
+// did not open). A shorter path, one already in that form, and every path elsewhere: as it is.
+std::filesystem::path long_path(const std::filesystem::path& p);
 // fseek to a 64-bit offset from the start; false on error.
 bool seek_file(FILE* f, int64_t offset);
 // A number that differs between the threads of this process (temporary file names).

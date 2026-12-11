@@ -15,6 +15,7 @@
 
 #include "daphne/engine/decoder.h"
 #include "daphne/engine/file_bytes.h"
+#include "daphne/platform/platform.h"
 
 namespace daphne {
 namespace {
@@ -33,7 +34,7 @@ public:
             opened = drwav_init(&w_, on_read, on_seek, on_tell, &cur_, nullptr);
         } else {
 #ifdef _WIN32
-            opened = drwav_init_file_w(&w_, path.c_str(), nullptr);
+            opened = drwav_init_file_w(&w_, platform::long_path(path).c_str(), nullptr);   // past MAX_PATH too
 #else
             opened = drwav_init_file(&w_, path.c_str(), nullptr);
 #endif

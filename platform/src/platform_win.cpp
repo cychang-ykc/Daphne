@@ -99,8 +99,24 @@ FILE* open_file(const std::filesystem::path& p, const char* mode) {
     std::wstring m;
     for (const char* c = mode; *c; ++c) m += static_cast<wchar_t>(*c);
     FILE* f = nullptr;
-    if (_wfopen_s(&f, p.c_str(), m.c_str()) != 0) return nullptr;
+    if (_wfopen_s(&f, long_path(p).c_str(), m.c_str()) != 0) return nullptr;
     return f;
+}
+
+std::filesystem::path long_path(const std::filesystem::path& p) {
+    const std::wstring& in = p.native();
+    // 248: a folder's limit (MAX_PATH less room for an 8.3 name); below it every function takes the path as it is
+    if (in.size() < 248 || in.rfind(L"\\\\?\\", 0) == 0 || in.rfind(L"\\\\.\\", 0) == 0) return p;
+    std::error_code ec;
+    const std::filesystem::path a = p.is_absolute() ? p : std::filesystem::absolute(p, ec);
+    if (ec) return p;
+    // a \\?\ path is taken literally: no . or .., no forward slashes
+    std::wstring w = a.lexically_normal().native();
+    for (auto& c : w)
+        if (c == L'/') c = L'\\';
+    if (w.rfind(L"\\\\", 0) == 0) return std::filesystem::path(L"\\\\?\\UNC\\" + w.substr(2));
+    if (w.size() >= 3 && w[1] == L':' && w[2] == L'\\') return std::filesystem::path(L"\\\\?\\" + w);
+    return p;
 }
 
 bool seek_file(FILE* f, int64_t offset) { return _fseeki64(f, offset, SEEK_SET) == 0; }
