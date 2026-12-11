@@ -2,11 +2,13 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "daphne/dsp/external.h"
+#include "daphne/dsp/prodsp.h"
 #include "daphne/engine/chain.h"
 #include "daphne/engine/settings.h"
 #include "daphne/platform/platform.h"
@@ -267,4 +269,82 @@ TEST_CASE("Chain: the stage's delay is pushed out at the end of the stream", "[e
     std::vector<double> z(2 * size_t(c.content_delay()), 0.0), t(z.size(), 0.0);
     REQUIRE(c.process(z.data(), c.content_delay(), t.data()) == c.content_delay());
     CHECK(std::abs(t[t.size() - 2] - 0.5) < 1e-12);   // the tail's last frame is the stream's last sample
+}
+
+namespace {
+// The configuration as 5cd924b's external.cpp defined it (ExternalConfig, copied as it was): the stage libraries
+// already shipped (MIKU Pro DSP / De-Asspy) were built against this layout, so prodsp.h must keep it byte for byte.
+struct OldExternalConfig {
+    int size = sizeof(OldExternalConfig);
+    int n_bands = 0;
+    const dsp::ExternalBand* bands = nullptr;
+    int n_linear = 0;
+    const dsp::ExternalBand* linear = nullptr;
+    const char* ir_path = nullptr;
+    double ir_gain_db = 0;
+    int comp = 0;
+    double comp_lo = 200, comp_hi = 3000, comp_attack_ms = 10, comp_release_ms = 150;
+    double comp_thr_db[3] = {-24, -24, -24}, comp_ratio[3] = {2, 2, 2}, comp_makeup_db[3] = {0, 0, 0};
+    int auto_preamp = 1;
+    const float* ir_samples = nullptr;   // (Web Audio's fields: unused here)
+    int ir_frames = 0, ir_channels = 0;
+    double ir_rate = 0;
+    const double* kernel_blob = nullptr;
+    int kernel_bytes = 0;
+    double kernel_id = 0;
+    int space = 0, space_timbre = 0;     // the virtual speakers
+    const char* hrtf_path = nullptr;
+    const unsigned char* hrtf_data = nullptr;
+    int hrtf_bytes = 0;
+    double space_angle = 30, space_room = 0.3, space_amount = 0.4, space_head = 1;
+};
+}  // namespace
+
+TEST_CASE("prodsp.h: prodsp_config and prodsp_band keep the layout the shipped stage libraries were built with", "[external]") {
+    CHECK(sizeof(prodsp_config) == sizeof(OldExternalConfig));
+#define DAPHNE_SAME_OFFSET(f) CHECK(offsetof(prodsp_config, f) == offsetof(OldExternalConfig, f))
+    DAPHNE_SAME_OFFSET(size);
+    DAPHNE_SAME_OFFSET(n_bands);
+    DAPHNE_SAME_OFFSET(bands);
+    DAPHNE_SAME_OFFSET(n_linear);
+    DAPHNE_SAME_OFFSET(linear);
+    DAPHNE_SAME_OFFSET(ir_path);
+    DAPHNE_SAME_OFFSET(ir_gain_db);
+    DAPHNE_SAME_OFFSET(comp);
+    DAPHNE_SAME_OFFSET(comp_lo);
+    DAPHNE_SAME_OFFSET(comp_hi);
+    DAPHNE_SAME_OFFSET(comp_attack_ms);
+    DAPHNE_SAME_OFFSET(comp_release_ms);
+    DAPHNE_SAME_OFFSET(comp_thr_db);
+    DAPHNE_SAME_OFFSET(comp_ratio);
+    DAPHNE_SAME_OFFSET(comp_makeup_db);
+    DAPHNE_SAME_OFFSET(auto_preamp);
+    DAPHNE_SAME_OFFSET(ir_samples);
+    DAPHNE_SAME_OFFSET(ir_frames);
+    DAPHNE_SAME_OFFSET(ir_channels);
+    DAPHNE_SAME_OFFSET(ir_rate);
+    DAPHNE_SAME_OFFSET(kernel_blob);
+    DAPHNE_SAME_OFFSET(kernel_bytes);
+    DAPHNE_SAME_OFFSET(kernel_id);
+    DAPHNE_SAME_OFFSET(space);
+    DAPHNE_SAME_OFFSET(space_timbre);
+    DAPHNE_SAME_OFFSET(hrtf_path);
+    DAPHNE_SAME_OFFSET(hrtf_data);
+    DAPHNE_SAME_OFFSET(hrtf_bytes);
+    DAPHNE_SAME_OFFSET(space_angle);
+    DAPHNE_SAME_OFFSET(space_room);
+    DAPHNE_SAME_OFFSET(space_amount);
+    DAPHNE_SAME_OFFSET(space_head);
+#undef DAPHNE_SAME_OFFSET
+    CHECK(sizeof(prodsp_config::comp_thr_db) == sizeof(OldExternalConfig::comp_thr_db));
+    CHECK(sizeof(prodsp_config::comp_ratio) == sizeof(OldExternalConfig::comp_ratio));
+    CHECK(sizeof(prodsp_config::comp_makeup_db) == sizeof(OldExternalConfig::comp_makeup_db));
+    // the band: ExternalBand is handed over as a prodsp_band
+    CHECK(sizeof(prodsp_band) == 32u);
+    CHECK(sizeof(prodsp_band) == sizeof(dsp::ExternalBand));
+    CHECK(offsetof(prodsp_band, type) == offsetof(dsp::ExternalBand, type));
+    CHECK(offsetof(prodsp_band, ch) == offsetof(dsp::ExternalBand, ch));
+    CHECK(offsetof(prodsp_band, freq) == offsetof(dsp::ExternalBand, freq));
+    CHECK(offsetof(prodsp_band, gain_db) == offsetof(dsp::ExternalBand, gain_db));
+    CHECK(offsetof(prodsp_band, q) == offsetof(dsp::ExternalBand, q));
 }

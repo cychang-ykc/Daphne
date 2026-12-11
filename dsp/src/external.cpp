@@ -1,55 +1,52 @@
 #include "daphne/dsp/external.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <map>
 
+#include "daphne/dsp/prodsp.h"
 #include "daphne/platform/platform.h"
 
 namespace daphne::dsp {
 
 namespace {
 
-// prodsp_config, ABI 1: its size field lets a newer library read only what this side has
-struct ExternalConfig {
-    int size = sizeof(ExternalConfig);
-    int n_bands = 0;
-    const ExternalBand* bands = nullptr;
-    int n_linear = 0;
-    const ExternalBand* linear = nullptr;
-    const char* ir_path = nullptr;
-    double ir_gain_db = 0;
-    int comp = 0;
-    double comp_lo = 200, comp_hi = 3000, comp_attack_ms = 10, comp_release_ms = 150;
-    double comp_thr_db[3] = {-24, -24, -24}, comp_ratio[3] = {2, 2, 2}, comp_makeup_db[3] = {0, 0, 0};
-    int auto_preamp = 1;
-    const float* ir_samples = nullptr;   // (Web Audio's fields: unused here)
-    int ir_frames = 0, ir_channels = 0;
-    double ir_rate = 0;
-    const double* kernel_blob = nullptr;
-    int kernel_bytes = 0;
-    double kernel_id = 0;
-    int space = 0, space_timbre = 0;     // the virtual speakers
-    const char* hrtf_path = nullptr;
-    const unsigned char* hrtf_data = nullptr;
-    int hrtf_bytes = 0;
-    double space_angle = 30, space_room = 0.3, space_amount = 0.4, space_head = 1;
-};
-// ExternalBand is the library's band as it is ({ int type, ch; double freq, gain_db, q })
-static_assert(sizeof(ExternalBand) == 32, "prodsp_band is 32 bytes");
+// ExternalBand is handed to the library as its prodsp_band, as it is
+static_assert(sizeof(ExternalBand) == sizeof(prodsp_band), "ExternalBand is a prodsp_band");
+static_assert(sizeof(prodsp_band) == 32, "prodsp_band is 32 bytes");
+static_assert(offsetof(ExternalBand, type) == offsetof(prodsp_band, type), "ExternalBand::type");
+static_assert(offsetof(ExternalBand, ch) == offsetof(prodsp_band, ch), "ExternalBand::ch");
+static_assert(offsetof(ExternalBand, freq) == offsetof(prodsp_band, freq), "ExternalBand::freq");
+static_assert(offsetof(ExternalBand, gain_db) == offsetof(prodsp_band, gain_db), "ExternalBand::gain_db");
+static_assert(offsetof(ExternalBand, q) == offsetof(prodsp_band, q), "ExternalBand::q");
+static_assert(PRODSP_ABI_VERSION == 1, "this side is written for the prodsp ABI 1");
+
+// prodsp_config with this side's defaults (size: sizeof(prodsp_config), so a newer library reads only what this side has)
+prodsp_config default_config() {
+    prodsp_config c{};
+    c.size = static_cast<int>(sizeof(prodsp_config));
+    c.comp_lo = 200, c.comp_hi = 3000, c.comp_attack_ms = 10, c.comp_release_ms = 150;
+    for (int i = 0; i < 3; ++i) c.comp_thr_db[i] = -24, c.comp_ratio[i] = 2, c.comp_makeup_db[i] = 0;
+    c.auto_preamp = 1;
+    c.space_angle = 30, c.space_room = 0.3, c.space_amount = 0.4, c.space_head = 1;
+    return c;
+}
+
+const prodsp_band* as_bands(const std::vector<ExternalBand>& v) { return reinterpret_cast<const prodsp_band*>(v.data()); }
 
 }  // namespace
 
 struct External::Api {
-    int (*abi)() = nullptr;
-    void* (*create)(double, int) = nullptr;
-    void (*destroy)(void*) = nullptr;
-    int (*configure)(void*, const ExternalConfig*, char*, int) = nullptr;
-    void (*bypass)(void*, int) = nullptr;
-    void (*input_gain)(void*, double) = nullptr;
-    void (*process)(void*, double*, int) = nullptr;
-    void (*reset)(void*) = nullptr;
-    int (*latency)(const void*) = nullptr;
-    double (*max_gain)(const void*) = nullptr;
+    prodsp_abi_fn abi = nullptr;
+    prodsp_create_fn create = nullptr;
+    prodsp_destroy_fn destroy = nullptr;
+    prodsp_configure_fn configure = nullptr;
+    prodsp_bypass_fn bypass = nullptr;
+    prodsp_input_gain_fn input_gain = nullptr;
+    prodsp_process_fn process = nullptr;
+    prodsp_reset_fn reset = nullptr;
+    prodsp_latency_fn latency = nullptr;
+    prodsp_max_gain_db_fn max_gain = nullptr;
 };
 
 namespace {
@@ -148,9 +145,9 @@ void External::worker() {
 void External::apply(const ExternalParams& prm) {
     const ExternalParams* p = &prm;
     {
-        ExternalConfig c;
-        c.n_bands = static_cast<int>(p->bands.size()), c.bands = p->bands.data();
-        c.n_linear = static_cast<int>(p->linear.size()), c.linear = p->linear.data();
+        prodsp_config c = default_config();
+        c.n_bands = static_cast<int>(p->bands.size()), c.bands = as_bands(p->bands);
+        c.n_linear = static_cast<int>(p->linear.size()), c.linear = as_bands(p->linear);
         c.ir_path = p->ir_path.empty() ? nullptr : p->ir_path.c_str(), c.ir_gain_db = p->ir_gain_db;
         c.comp = p->comp ? 1 : 0, c.comp_lo = p->comp_lo, c.comp_hi = p->comp_hi;
         c.comp_attack_ms = p->comp_attack_ms, c.comp_release_ms = p->comp_release_ms;
