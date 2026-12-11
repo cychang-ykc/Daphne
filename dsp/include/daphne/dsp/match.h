@@ -4,6 +4,9 @@
 // when comparing, plays its input (the processing is off then) at the ratio of the two, so the original is heard
 // at the processed sound's loudness. Both follow with a ~3 s time constant and only while measuring (the processing on,
 // not comparing); the ratio is held while comparing, limited to ±24 dB and ramped (~25 ms).
+// An original raised above its own level (the processing is louder: a stage's makeup or loudness compensation) is
+// limited at -1 dBFS (instant attack, ~60 ms release, as the channel limiter): after MatchOut the PCM path has only the
+// quantizer left, which would clip it. At a ratio of 1 or below the samples are the input times the ratio, unchanged.
 //
 // set_mode() may be called from any thread (atomics); everything else runs on the audio thread. The two blocks share
 // a MatchState owned by the chain. Neither has latency; MatchIn never changes samples.
@@ -64,7 +67,10 @@ public:
     Format output_format() const override { return fmt_; }
     int process(const double* in, int frames, double* out) override;
     int latency_frames() const override { return 0; }
-    void reset() override { k_.reset(); }
+    void reset() override {
+        k_.reset();
+        lim_ = 1.0;
+    }
     bool is_identity() const override;
 
 private:
@@ -72,6 +78,7 @@ private:
     Format fmt_{};
     KMeter k_;
     double gain_ = 1.0, to_ = 1.0, ramp_ = 0.0;
+    double lim_ = 1.0, rel_ = 0.0;   // the limiter for a raised original: its gain, its release per frame
 };
 
 }  // namespace daphne::dsp

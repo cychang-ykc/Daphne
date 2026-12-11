@@ -8,6 +8,7 @@ namespace daphne::dsp {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kMax = 15.848931924611133;   // ±24 dB
+constexpr double kCeiling = 0.8912509381337456;   // -1 dBFS: the limit of a raised original
 }  // namespace
 
 void KMeter::prepare(int rate, int channels) {
@@ -66,6 +67,8 @@ void MatchOut::prepare(const Format& in) {
     fmt_ = in;
     k_.prepare(in.rate, in.channels);
     ramp_ = 1.0 - std::exp(-1.0 / (0.025 * in.rate));
+    rel_ = 1.0 - std::exp(-1.0 / (0.06 * std::max(1, in.rate)));
+    lim_ = 1.0;
 }
 
 bool MatchOut::is_identity() const { return !s_->compare.load(std::memory_order_relaxed) && gain_ == 1.0; }
@@ -77,7 +80,7 @@ int MatchOut::process(const double* in, int frames, double* out) {
     const double to = compare ? to_ : 1.0;
     const int ch = fmt_.channels;
     const size_t n = static_cast<size_t>(frames) * ch;
-    if (gain_ == to && to == 1.0) {
+    if (gain_ == to && to == 1.0 && lim_ == 1.0) {
         if (in != out) std::copy(in, in + n, out);
         return frames;
     }
@@ -86,7 +89,22 @@ int MatchOut::process(const double* in, int frames, double* out) {
             gain_ += (to - gain_) * ramp_;
             if (std::abs(gain_ - to) < 1e-7) gain_ = to;
         }
-        for (int c = 0; c < ch; ++c) out[static_cast<size_t>(f) * ch + c] = in[static_cast<size_t>(f) * ch + c] * gain_;
+        const size_t o = static_cast<size_t>(f) * ch;
+        if (gain_ <= 1.0 && lim_ == 1.0) {   // not raised: the input times the ratio, as it always was
+            for (int c = 0; c < ch; ++c) out[o + c] = in[o + c] * gain_;
+            continue;
+        }
+        // raised (or the limiter still releasing): peaks above -1 dBFS turned down at once, released over ~60 ms
+        if (lim_ < 1.0) {
+            lim_ += (1.0 - lim_) * rel_;
+            if (lim_ > 0.999999) lim_ = 1.0;
+        }
+        if (gain_ > 1.0) {   // (only a raised original engages it)
+            double pk = 0.0;
+            for (int c = 0; c < ch; ++c) pk = std::max(pk, std::abs(in[o + c] * gain_));
+            if (pk * lim_ > kCeiling) lim_ = kCeiling / pk;
+        }
+        for (int c = 0; c < ch; ++c) out[o + c] = in[o + c] * gain_ * lim_;
     }
     return frames;
 }

@@ -1,5 +1,6 @@
 #include <catch_amalgamated.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <vector>
@@ -95,4 +96,87 @@ TEST_CASE("match: settings round trip") {
     CHECK(r.settings.match.compare);
     auto back = daphne::settings_from_json(daphne::settings_to_json(r.settings));
     CHECK(back.settings.match.compare);
+}
+
+namespace {
+// a stereo sine of peak 0.99 (1 kHz), at a running phase
+void loud_sine(std::vector<double>& v, int frames, long& t) {
+    v.resize(2 * static_cast<size_t>(frames));
+    for (int i = 0; i < frames; ++i, ++t) v[2 * i] = v[2 * i + 1] = 0.99 * std::sin(2 * kPi * 1000 * t / 48000.0);
+}
+double peak(const std::vector<double>& v) {
+    double m = 0;
+    for (double x : v) m = std::max(m, std::abs(x));
+    return m;
+}
+constexpr double kMinus1dB = 0.8912509381337456;
+}  // namespace
+
+TEST_CASE("match: the processing 12 dB louder, the raised original is limited at -1 dBFS") {
+    auto s = std::make_shared<MatchState>();
+    MatchOut out(s);
+    out.prepare({48000, 2, 480});
+    s->ein = 1e-3;
+    s->eout = 1e-3 * std::pow(10.0, 24.0 / 20.0);   // the energy ratio of +12 dB in level
+    s->set_mode(false, true);
+    std::vector<double> b;
+    long t = 0;
+    double worst = 0;
+    for (int k = 0; k < 200; ++k) {   // 2 s: the ramp to x3.98 and beyond
+        loud_sine(b, 480, t);
+        out.process(b.data(), 480, b.data());
+        worst = std::max(worst, peak(b));
+    }
+    CHECK(worst <= kMinus1dB + 1e-9);
+    CHECK(worst > kMinus1dB - 1e-3);   // limited, not silenced
+}
+
+TEST_CASE("match: the processing quieter, the original is the input times the ratio (the limiter stays out)") {
+    auto s = std::make_shared<MatchState>();
+    MatchOut out(s);
+    out.prepare({48000, 2, 480});
+    s->ein = 1e-3;
+    s->eout = 1e-3 * std::pow(10.0, -1.0 / 20.0);   // -0.5 dB: the output's peaks (0.93) stay above -1 dBFS
+    s->set_mode(false, true);
+    const double to = std::sqrt(s->eout / s->ein);
+    const double ramp = 1.0 - std::exp(-1.0 / (0.025 * 48000));
+    double g = 1.0;   // the ratio's ramp as MatchOut computes it
+    std::vector<double> b, ref;
+    long t = 0;
+    bool same = true;
+    for (int k = 0; k < 200; ++k) {
+        loud_sine(b, 480, t);
+        ref = b;
+        out.process(b.data(), 480, b.data());
+        for (int f = 0; f < 480; ++f) {
+            if (g != to) {
+                g += (to - g) * ramp;
+                if (std::abs(g - to) < 1e-7) g = to;
+            }
+            same = same && b[2 * f] == ref[2 * f] * g && b[2 * f + 1] == ref[2 * f + 1] * g;
+        }
+    }
+    CHECK(g == to);
+    CHECK(same);
+    CHECK(peak(b) > kMinus1dB);
+}
+
+TEST_CASE("match: not comparing, the samples pass unchanged") {
+    auto s = std::make_shared<MatchState>();
+    MatchOut out(s);
+    out.prepare({48000, 2, 480});
+    s->ein = 1e-3;
+    s->eout = 1e-3 * std::pow(10.0, 24.0 / 20.0);
+    s->set_mode(true, false);
+    std::vector<double> b, ref;
+    long t = 0;
+    bool same = true;
+    for (int k = 0; k < 100; ++k) {
+        loud_sine(b, 480, t);
+        ref = b;
+        out.process(b.data(), 480, b.data());
+        same = same && b == ref;
+    }
+    CHECK(same);
+    CHECK(out.is_identity());
 }
