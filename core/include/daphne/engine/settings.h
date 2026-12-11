@@ -19,13 +19,18 @@
 //   "channel": { "width": 0 .. 2, "mono": false, "swap": false, "balance": -1 .. 1, "invert": false,
 //                "delay_l_ms": 0 .. 20, "delay_r_ms": 0 .. 20, "limiter": false },
 //   "stage":   { "lib": "", "bypass": false,          a stage in a shared library (dsp/external.h), "" none
-//                "bands": [ { "type": "PK" | "LSC" | "HSC" | "LP" | "HP", "f": Hz, "q": 0.05 .. 40,
-//                             "gain_db": -30 .. 30, "ch": "L" | "R" | "M" | "S" } ],
-//                "linear": [ the same without "ch": both channels, as a linear-phase FIR ],
+//                "bands": [ { "type": "PK" | "LSC" | "HSC" | "LP" | "HP" | "NOTCH" | "BP" | "TILT" | "LPN" | "HPN",
+//                             "f": 1 .. 100000 Hz, "q": 0.05 .. 40 (LPN / HPN: the slope, 6 .. 96 dB / octave),
+//                             "gain_db": -30 .. 30, "ch": "L" | "R" | "LR" | "M" | "S" } ],
+//                "linear": [ { "type": "PK" | "LSC" | "HSC" | "LP" | "HP", "f": 1 .. 100000 Hz, "q": 0.05 .. 40,
+//                              "gain_db": -30 .. 30 } ],   no "ch": both channels, as one linear-phase FIR
 //                "ir": { "path": "", "gain_db": -24 .. 12 },
 //                "comp": { "enabled": false, "lo": 40 .. 2000, "hi": 500 .. 16000, "attack_ms": 0.1 .. 200,
 //                          "release_ms": 5 .. 2000, "bands": [ { "thr_db": -60 .. 0, "ratio": 1 .. 20, "makeup_db": -12 .. 12 } x3 ] },
-//                "auto_preamp": true },
+//                "auto_preamp": true,
+//                "space": { "enabled": false, "hrtf": "", "angle": 10 .. 60, "room": 0 .. 1, "amount": 0 .. 1,
+//                           "head": 0.8 .. 1.2, "timbre": "original" | "speakers" } },   virtual speakers (hrtf: a .dahrtf)
+//   "match":   { "measure": false, "compare": false },   A/B loudness match (dsp/match.h)
 //   "volume":  { "mode": "digital" | "fixed", "db": -120 .. 0 },
 //   "headroom_db": -24 .. 24,
 //   "dsd_modulator": { "order": 5 | 8, "osr": 64 | 128 | 256 | 512 | 1024 },
