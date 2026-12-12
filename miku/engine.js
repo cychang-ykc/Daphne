@@ -141,7 +141,7 @@ class DaphneEngine extends EventEmitter {
       if (st && this.loaded) {
         this.pos = +st.position || 0;
         this.duration = +st.duration || 0;
-        if (st.report) this.applyReport(st.report);
+        if (st.report) { this.applyReport(st.report); this.followClips(); }
       }
       const m = await this.client.request('meter', {}, 2000);
       if (m && m.ok) this.levels = { l: Math.max(this.levels.l, m.l || 0), r: Math.max(this.levels.r, m.r || 0) };
@@ -398,7 +398,20 @@ class DaphneEngine extends EventEmitter {
   }
 
   // ───────────── signal path ─────────────
-  buildSignal() { return buildSignal(this.host, this.s, this.opts, this.track, this.report); }
+  buildSignal() {
+    this.shownClips = this.report ? +this.report.clipped || 0 : 0;   // the clipped count the note was built with
+    return buildSignal(this.host, this.s, this.opts, this.track, this.report);
+  }
+  /** The clipped count goes on as it plays and starts again with every settings change: the signal path's note follows
+   * it, at once when it starts again or begins, otherwise at most once a second. */
+  followClips() {
+    const c = this.st.clips, shown = this.shownClips || 0;
+    if (c === shown || (c && shown && Date.now() - (this.clipsAt || 0) < 1000)) return;
+    this.clipsAt = Date.now();
+    this.shownClips = c;   // also when the path is not built now
+    this.signal = this.buildSignal();
+    this.emit('changed');
+  }
   nowPlaying() { return this.loaded ? nowPlaying(this.report) : null; }
 
   async dispose() {

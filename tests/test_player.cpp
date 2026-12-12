@@ -12,6 +12,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <random>
 #include <future>
 #include <thread>
@@ -20,6 +21,7 @@
 
 #include "daphne/engine/dsd_file.h"
 #include "daphne/engine/file_bytes.h"
+#include "daphne/engine/filters.h"
 #include "daphne/engine/live_source.h"
 #include "daphne/engine/player.h"
 #include "daphne/engine/settings.h"
@@ -71,6 +73,7 @@ struct Rig {
     std::mutex m;
     std::vector<std::string> events;
     int started = 0, tracks = 0, changed = 0;
+    std::vector<std::string> changed_chain;   // the chain the last change reported
     std::atomic<bool> ended{false};
     std::unique_ptr<Player> player;
     OutputCaps caps;   // what the fake output says it offers
@@ -98,9 +101,10 @@ struct Rig {
             std::lock_guard<std::mutex> l(m);
             tracks++;
         };
-        cb.on_changed = [this](const PlayReport&) {
+        cb.on_changed = [this](const PlayReport& r) {
             std::lock_guard<std::mutex> l(m);
             changed++;
+            changed_chain = r.chain;
         };
         cb.on_event = [this](const std::string& e) {
             std::lock_guard<std::mutex> l(m);
@@ -340,6 +344,16 @@ TEST_CASE("Player: gapless to another rate on the same output goes through the n
     Settings s;
     s.output.rate = "176400";
     s.filter.taps = 256;
+    // The next chain must be ready before "a" has played out (0.75 s at 4x). Designing its filter takes about 1 s in a
+    // debug build: it is designed here into a cache of this test's own, so the join is tested, not the machine's speed
+    // (the user's cache is not touched).
+    test::EnvRestore keep("DAPHNE_FILTER_CACHE");
+    const auto cache = test::temp_path("daphne_gapless_cross_cache");
+    std::error_code ec;
+    std::filesystem::remove_all(cache, ec);
+    test::set_env("DAPHNE_FILTER_CACHE", &cache);
+    design_filter(s.filter, 88200, 176400);
+    REQUIRE(filter_cached(s.filter, 88200, 176400));
     REQUIRE(r.start("a", s));
     r.player->set_next(platform::path_from_utf8("b"));
     r.finish();
@@ -355,6 +369,7 @@ TEST_CASE("Player: gapless to another rate on the same output goes through the n
     CHECK(longest_quiet(y, 2, 1000, 4 * 176400 - 1000) < 10);
     CHECK(frequency(y, 2, 3 * 176400 + 20000, 4 * 176400 - 20000, 176400) == Catch::Approx(1000.0).margin(0.5));
     r.dump("gapless_cross");
+    std::filesystem::remove_all(cache, ec);
 }
 
 TEST_CASE("Player: seek resumes at the frame asked for", "[player]") {
@@ -402,37 +417,51 @@ private:
 }  // namespace
 
 TEST_CASE("Player: a seek while the next track is decoded ahead goes back into this one", "[player]") {
-    // the decoder moves on to the next track about 0.5 s (the ring) before it is heard. A seek then is in this track:
+    // the decoder moves on to the next track a ring's worth (at least 150 ms) before it is heard. A seek then is in this track:
     // it opens it again and plays it from there (before, the seek landed in the next track). When it cannot be opened
     // again (the file went away), the playback fails instead of playing the next track at that position.
     for (const bool gone : {false, true}) {
         INFO((gone ? "the track cannot be opened again" : "the track opens again"));
-        Rig r;
-        r.dev->speed = 1.0;
         const auto a = int24_noise(44100, 2, 2 * 44100, 5);
-        r.sources["b"] = int24_noise(44100, 2, 44100, 6);
         std::atomic<bool> a_read{false}, a_gone{false};
-        PlayerDeps d = r.deps();
-        d.open_decoder = [&, inner = d.open_decoder](const std::filesystem::path& p, std::string* e) -> std::unique_ptr<Decoder> {
-            if (platform::path_to_utf8(p) != "a") return inner(p, e);
-            if (a_gone) {
-                if (e) *e = "the file is gone";
-                return nullptr;
-            }
-            return std::make_unique<EndFlagDecoder>(a, &a_read);
-        };
-        Settings s;
-        s.output.rate = "native";
-        r.player = std::make_unique<Player>(d);
-        std::string e;
-        REQUIRE(r.player->start(platform::path_from_utf8("a"), s, OutputChoice{}, r.callbacks(), &e, 0.0));
-        r.player->set_next(platform::path_from_utf8("b"));
-        const auto t0 = std::chrono::steady_clock::now();
-        while (!a_read && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5))
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        REQUIRE(a_read);
-        sleep_s(0.02);   // the decoder has moved on to "b"; "a" is still heard for about the ring's 0.5 s
-        REQUIRE(r.player->position_seconds() < 1.8);
+        // The seek must come while "a" is still heard: the decoder reaches the end of "a" ~0.13 s before that (the
+        // file ring, at least 150 ms), and a slow machine (CI) can sleep past it. That is the test's setup, not the
+        // behaviour under test, so a late start is played again (at most 5 times); a ring that is too short misses
+        // every time and still fails.
+        std::optional<Rig> rig;
+        auto t0 = std::chrono::steady_clock::now();
+        bool in_time = false;
+        for (int attempt = 0; attempt < 5 && !in_time; ++attempt) {
+            if (rig) rig->player.reset();   // a late start: stopped before its Rig goes
+            a_read = false;
+            rig.emplace();
+            rig->dev->speed = 1.0;
+            rig->sources["b"] = int24_noise(44100, 2, 44100, 6);
+            PlayerDeps d = rig->deps();
+            d.open_decoder = [&, inner = d.open_decoder](const std::filesystem::path& p, std::string* e) -> std::unique_ptr<Decoder> {
+                if (platform::path_to_utf8(p) != "a") return inner(p, e);
+                if (a_gone) {
+                    if (e) *e = "the file is gone";
+                    return nullptr;
+                }
+                return std::make_unique<EndFlagDecoder>(a, &a_read);
+            };
+            Settings s;
+            s.output.rate = "native";
+            rig->player = std::make_unique<Player>(d);
+            std::string e;
+            REQUIRE(rig->player->start(platform::path_from_utf8("a"), s, OutputChoice{}, rig->callbacks(), &e, 0.0));
+            rig->player->set_next(platform::path_from_utf8("b"));
+            t0 = std::chrono::steady_clock::now();
+            while (!a_read && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5))
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            REQUIRE(a_read);
+            sleep_s(0.02);   // the decoder has moved on to "b"; "a" is still heard for what the ring holds
+            in_time = rig->player->position_seconds() < 1.95;
+            if (!in_time) WARN("started late (attempt " << attempt + 1 << "): at " << rig->player->position_seconds() << " s");
+        }
+        REQUIRE(in_time);
+        Rig& r = *rig;
         a_gone = gone;
         const size_t before = r.dev->samples32().size() / 2;   // frames played before the seek
         r.player->seek(0.5);
@@ -511,6 +540,93 @@ TEST_CASE("Player: a volume change is applied in place", "[player]") {
     float peak = 0;
     for (size_t i = y.size() - 2 * 22050; i < y.size() - 2 * 2000; ++i) peak = std::max(peak, std::abs(y[i]));
     CHECK(peak == Catch::Approx(0.25).margin(0.002));
+}
+
+TEST_CASE("Player: a settings change starts the clipped count again", "[player]") {
+    // the host shows how many samples clip: after a change, what the new settings clip, not the old ones
+    Rig r;
+    r.dev->speed = 1.0;
+    r.sources["sine"] = sine(44100, 1000.0, 4.0, 0.9);
+    Settings s;
+    s.eq.enabled = true;
+    s.eq.bands = {{EqType::PK, 100.0, 1.0, 1.0, true}};
+    s.eq.preamp_db = 6.0;   // 0.9 -> 1.8: clips
+    REQUIRE(r.start("sine", s));
+    auto wait_for = [&](auto ok) {
+        const auto t0 = std::chrono::steady_clock::now();
+        while (!ok() && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3)) sleep_s(0.005);
+        return ok();
+    };
+    REQUIRE(wait_for([&] { return r.player->clipped() > 1000; }));
+    s.eq.preamp_db = -6.0;   // 0.45: nothing clips
+    r.player->apply(s, OutputChoice{});
+    REQUIRE(wait_for([&] { return r.player->clipped() == 0; }));
+    sleep_s(0.4);   // past the 50 ms glide and the 0.1 s after it
+    CHECK(r.player->clipped() == 0);
+    s.eq.preamp_db = 6.0;   // and it counts again
+    r.player->apply(s, OutputChoice{});
+    CHECK(wait_for([&] { return r.player->clipped() > 0; }));
+    r.player->stop();
+    r.finish();
+}
+
+TEST_CASE("Player: a file's ring is short, so a change applied in place is heard soon", "[player]") {
+    // the change applies where the ring is filled: what the ring holds is how late it is heard. A file's ring is kept
+    // at a chunk over a device buffer (at least 150 ms), not the whole ring (0.74 s here)
+    Rig r;
+    use_float_device(*r.dev);
+    r.dev->speed = 1.0;
+    r.sources["sine"] = sine(44100, 1000.0, 2.5);
+    Settings s;
+    s.volume.mode = VolumeMode::Digital;
+    REQUIRE(r.start("sine", s));
+    sleep_s(1.0);
+    const double heard = r.player->position_seconds();
+    s.volume.db = -20.0 * std::log10(2.0);   // 0.5 → 0.25
+    r.player->apply(s, OutputChoice{});
+    r.finish();
+    CHECK_FALSE(r.saw("ring: an underrun"));
+    const auto y = r.dev->samples_f32();
+    // the first millisecond (a period of the sine) after the change whose peak is down
+    size_t at = static_cast<size_t>(heard * 44100);
+    for (; at + 44 < y.size() / 2; at += 44) {
+        float peak = 0;
+        for (size_t i = at; i < at + 44; ++i) peak = std::max(peak, std::abs(y[2 * i]));
+        if (peak < 0.4f) break;
+    }
+    const double late = static_cast<double>(at) / 44100 - heard;
+    INFO("heard " << late << " s after the change");
+    CHECK(late < 0.4);
+}
+
+TEST_CASE("Player: an EQ switched off leaves the reported chain once it has faded out", "[player]") {
+    // switched off in place, the EQ glides to nothing first: the report said "eq" at that moment and has to say again,
+    // once it is gone, that nothing changes the sound (MIKU's DSP mark goes out, bit-perfect comes back)
+    Rig r;
+    use_float_device(*r.dev);
+    r.dev->speed = 1.0;
+    r.sources["sine"] = sine(44100, 1000.0, 3.0);
+    Settings s;
+    s.eq.enabled = true;
+    s.eq.bands = {{EqType::PK, 1000.0, 1.0, -6.0, true}};
+    REQUIRE(r.start("sine", s));
+    sleep_s(0.6);
+    {
+        std::lock_guard<std::mutex> l(r.m);
+        r.changed_chain = {"eq"};
+    }
+    s.eq.enabled = false;
+    r.player->apply(s, OutputChoice{});
+    sleep_s(1.0);
+    std::vector<std::string> last;
+    {
+        std::lock_guard<std::mutex> l(r.m);
+        last = r.changed_chain;
+    }
+    const auto rep = r.finish();
+    INFO("last change reported: " << last.size() << " stages");
+    CHECK(std::find(last.begin(), last.end(), "eq") == last.end());
+    CHECK(std::find(rep.chain.begin(), rep.chain.end(), "eq") == rep.chain.end());
 }
 
 TEST_CASE("Player: a new filter is built in the background and crossfaded in", "[player]") {
@@ -1163,6 +1279,7 @@ TEST_CASE("Player: a disk that stalls during playback is not heard while the rea
         const auto y = r.dev->samples_f32();
         REQUIRE(y.size() / 2 >= 44100u * 4);
         *gap = longest_quiet(y, 2, 100, 44100 * 4 - 100);
+        if (rep.underruns > 0) CHECK(r.saw("ring: an underrun"));   // the ring is lengthened after it
         UNSCOPED_INFO("window " << window << ": longest gap " << *gap << " frames, " << rep.underruns << " underruns");
         return rep.underruns;
     };

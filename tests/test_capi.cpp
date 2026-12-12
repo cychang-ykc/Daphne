@@ -177,6 +177,7 @@ TEST_CASE("C API: while a load waits (a slow device, a long design), the queries
 
 TEST_CASE("C API: dc_stop cancels a load in progress; nothing plays", "[capi]") {
     using clock = std::chrono::steady_clock;
+    test::EnvRestore keep("DAPHNE_FILTER_CACHE");
     const std::filesystem::path off("off");
     test::set_env("DAPHNE_FILTER_CACHE", &off);   // the long filter is designed, not read from a cache
     {   // during a long filter design (1M taps, seconds): dc_stop returns at once, dc_load says cancelled
@@ -222,12 +223,12 @@ TEST_CASE("C API: dc_stop cancels a load in progress; nothing plays", "[capi]") 
         CHECK(rig.dev->take().empty());
         dc_destroy(pl);
     }
-    test::set_env("DAPHNE_FILTER_CACHE", nullptr);
     dc_internal_player_deps(nullptr);
 }
 
 TEST_CASE("C API: dc_cancel cancels a load at once and leaves what plays alone", "[capi]") {
     using clock = std::chrono::steady_clock;
+    test::EnvRestore keep("DAPHNE_FILTER_CACHE");
     const std::filesystem::path off("off");
     test::set_env("DAPHNE_FILTER_CACHE", &off);
     SlowRig rig;
@@ -259,7 +260,6 @@ TEST_CASE("C API: dc_cancel cancels a load at once and leaves what plays alone",
     CHECK(code == DC_ERR_CANCELLED);
     CHECK(load_ended < 2.0);
     dc_destroy(pl);
-    test::set_env("DAPHNE_FILTER_CACHE", nullptr);
     dc_internal_player_deps(nullptr);
 }
 
@@ -361,6 +361,7 @@ TEST_CASE("C API: dc_filter_cache_dir_utf8 returns the folder in UTF-8", "[capi]
     const std::string name = "daphne_快取_é";
     const auto dir = std::filesystem::temp_directory_path() /
                      std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(name.data()), name.size()));
+    test::EnvRestore keep("DAPHNE_FILTER_CACHE");
     test::set_env("DAPHNE_FILTER_CACHE", &dir);
     char out[1024] = {};
     const int n = dc_filter_cache_dir_utf8(out, sizeof out);
@@ -372,5 +373,4 @@ TEST_CASE("C API: dc_filter_cache_dir_utf8 returns the folder in UTF-8", "[capi]
     const std::filesystem::path off("off");
     test::set_env("DAPHNE_FILTER_CACHE", &off);
     CHECK(dc_filter_cache_dir_utf8(out, sizeof out) == 0);   // the cache is disabled
-    test::set_env("DAPHNE_FILTER_CACHE", nullptr);   // the tests after this one run as before
 }

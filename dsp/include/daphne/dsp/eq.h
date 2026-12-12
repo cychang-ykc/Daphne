@@ -13,7 +13,8 @@
 //
 // Automatic preamp (<= 0 dB): the peak of the cascade's magnitude on a 501-point log grid 20 Hz ..
 // 20 kHz plus the band frequencies, plus an estimate of the step overshoot of boosting peaking /
-// shelf bands with Q > 0.7071, plus 0.2 dB. A manual preamp only lowers it: min(manual, auto).
+// shelf bands with Q > 0.7071, plus 0.2 dB. A manual preamp is the caller's: it is used as set
+// (make_peq_params in core/src/stages.cpp).
 
 #include <memory>
 #include <vector>

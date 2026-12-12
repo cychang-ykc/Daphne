@@ -17,6 +17,7 @@ const EnumTable<OutputApi> kOutputApi = {
     {"wasapi_exclusive", OutputApi::WasapiExclusive}, {"wasapi_shared", OutputApi::WasapiShared}, {"asio", OutputApi::Asio},
     {"coreaudio_exclusive", OutputApi::CoreAudioExclusive}, {"coreaudio_shared", OutputApi::CoreAudioShared}};
 const EnumTable<CoreMode> kCoreMode = {{"pcm", CoreMode::Pcm}, {"dsd", CoreMode::Dsd}};
+const EnumTable<CrossfeedModel> kCrossfeedModel = {{"mix", CrossfeedModel::Mix}, {"bs2b", CrossfeedModel::Bs2b}};
 const EnumTable<DsdMode> kDsdMode = {{"auto", DsdMode::Auto}, {"native", DsdMode::Native}, {"dop", DsdMode::Dop}, {"pcm", DsdMode::Pcm}};
 const EnumTable<FilterPhase> kPhase = {{"linear", FilterPhase::Linear}, {"intermediate", FilterPhase::Intermediate},
                                        {"minimum", FilterPhase::Minimum}, {"custom", FilterPhase::Custom}};
@@ -187,6 +188,99 @@ void read_filter(Reader& r, const json& o, FilterSettings& s) {
     r.boolean(o, "double_double", p, s.double_double);
 }
 
+void read_stage_bands(Reader& r, const json& o, const char* key, std::vector<StageBandSettings>& out, bool ch) {
+    auto it = o.find(key);
+    if (it == o.end()) return;
+    const std::string p = std::string("stage.") + key;
+    if (!it->is_array()) return r.error(p, "must be an array");
+    out.clear();
+    for (size_t i = 0; i < it->size(); ++i) {
+        const std::string bp = p + "[" + std::to_string(i) + "]";
+        const json& b = (*it)[i];
+        if (!b.is_object()) {
+            r.error(bp, "must be an object");
+            continue;
+        }
+        if (ch) r.check_keys(b, bp, {"type", "f", "q", "gain_db", "ch"});
+        else r.check_keys(b, bp, {"type", "f", "q", "gain_db"});
+        StageBandSettings x;
+        r.string(b, "type", bp, x.type);
+        // NOTCH, BP, TILT, LPN / HPN (q: the slope in dB / octave): per-channel bands only
+        const bool base = x.type == "PK" || x.type == "LSC" || x.type == "HSC" || x.type == "LP" || x.type == "HP";
+        const bool more = x.type == "NOTCH" || x.type == "BP" || x.type == "TILT" || x.type == "LPN" || x.type == "HPN";
+        if (!base && !(ch && more)) {
+            r.error(bp + ".type", ch ? "must be one of \"PK\" \"LSC\" \"HSC\" \"LP\" \"HP\" \"NOTCH\" \"BP\" \"TILT\" \"LPN\" \"HPN\""
+                                     : "must be one of \"PK\" \"LSC\" \"HSC\" \"LP\" \"HP\"");
+            continue;
+        }
+        r.number(b, "f", bp, x.f, 1.0, 100000.0);
+        if (x.type == "LPN" || x.type == "HPN") r.number(b, "q", bp, x.q, 6.0, 96.0);
+        else r.number(b, "q", bp, x.q, 0.05, 40.0);
+        r.number(b, "gain_db", bp, x.gain_db, -30.0, 30.0);
+        if (ch) {
+            r.string(b, "ch", bp, x.ch);
+            if (x.ch != "L" && x.ch != "R" && x.ch != "LR" && x.ch != "M" && x.ch != "S") {
+                r.error(bp + ".ch", "must be one of \"L\" \"R\" \"LR\" \"M\" \"S\"");
+                continue;
+            }
+        }
+        out.push_back(x);
+    }
+}
+
+void read_stage(Reader& r, const json& o, StageSettings& s) {
+    const std::string p = "stage";
+    r.check_keys(o, p, {"lib", "bypass", "bands", "linear", "ir", "comp", "auto_preamp", "space"});
+    r.string(o, "lib", p, s.lib);
+    r.boolean(o, "bypass", p, s.bypass);
+    read_stage_bands(r, o, "bands", s.bands, true);
+    read_stage_bands(r, o, "linear", s.linear, false);
+    r.boolean(o, "auto_preamp", p, s.auto_preamp);
+    if (auto* sp = r.object(o, "space", p)) {
+        const std::string sq = "stage.space";
+        r.check_keys(*sp, sq, {"enabled", "hrtf", "angle", "room", "amount", "head", "timbre"});
+        r.boolean(*sp, "enabled", sq, s.space);
+        r.string(*sp, "hrtf", sq, s.hrtf_path);
+        r.number(*sp, "angle", sq, s.space_angle, 10.0, 60.0);
+        r.number(*sp, "room", sq, s.space_room, 0.0, 1.0);
+        r.number(*sp, "amount", sq, s.space_amount, 0.0, 1.0);
+        r.number(*sp, "head", sq, s.space_head, 0.8, 1.2);
+        r.string(*sp, "timbre", sq, s.space_timbre);
+        if (s.space_timbre != "original" && s.space_timbre != "speakers") r.error(sq + ".timbre", "must be original or speakers");
+    }
+    if (auto* ir = r.object(o, "ir", p)) {
+        r.check_keys(*ir, "stage.ir", {"path", "gain_db"});
+        r.string(*ir, "path", "stage.ir", s.ir_path);
+        r.number(*ir, "gain_db", "stage.ir", s.ir_gain_db, -24.0, 12.0);
+    }
+    if (auto* c = r.object(o, "comp", p)) {
+        const std::string cp = "stage.comp";
+        r.check_keys(*c, cp, {"enabled", "lo", "hi", "attack_ms", "release_ms", "bands"});
+        r.boolean(*c, "enabled", cp, s.comp);
+        r.number(*c, "lo", cp, s.comp_lo, 40.0, 2000.0);
+        r.number(*c, "hi", cp, s.comp_hi, 500.0, 16000.0);
+        r.number(*c, "attack_ms", cp, s.comp_attack_ms, 0.1, 200.0);
+        r.number(*c, "release_ms", cp, s.comp_release_ms, 5.0, 2000.0);
+        auto it = c->find("bands");
+        if (it != c->end()) {
+            if (!it->is_array() || it->size() != 3) r.error(cp + ".bands", "must be an array of 3");
+            else
+                for (size_t i = 0; i < 3; ++i) {
+                    const std::string bp = cp + ".bands[" + std::to_string(i) + "]";
+                    const json& b = (*it)[i];
+                    if (!b.is_object()) {
+                        r.error(bp, "must be an object");
+                        continue;
+                    }
+                    r.check_keys(b, bp, {"thr_db", "ratio", "makeup_db"});
+                    r.number(b, "thr_db", bp, s.comp_thr_db[i], -60.0, 0.0);
+                    r.number(b, "ratio", bp, s.comp_ratio[i], 1.0, 20.0);
+                    r.number(b, "makeup_db", bp, s.comp_makeup_db[i], -12.0, 12.0);
+                }
+        }
+    }
+}
+
 void read_eq(Reader& r, const json& o, EqSettings& s) {
     const std::string p = "eq";
     r.check_keys(o, p, {"enabled", "preamp_db", "bands"});
@@ -231,8 +325,8 @@ LoadResult settings_from_json(const json& j) {
         return res;
     }
     Settings& s = res.settings;
-    r.check_keys(j, "", {"version", "output", "core", "filter", "eq", "crossfeed", "volume", "headroom_db", "dsd_modulator",
-                         "design"});
+    r.check_keys(j, "", {"version", "output", "core", "filter", "eq", "crossfeed", "channel", "stage", "match", "volume", "headroom_db",
+                         "dsd_modulator", "design"});
     int version = kSettingsVersion;
     r.integer(j, "version", "", version, 1, 1000);
     if (version > kSettingsVersion)
@@ -244,10 +338,28 @@ LoadResult settings_from_json(const json& j) {
     if (auto* o = r.object(j, "filter", "")) read_filter(r, *o, s.filter);
     if (auto* o = r.object(j, "eq", "")) read_eq(r, *o, s.eq);
     if (auto* o = r.object(j, "crossfeed", "")) {
-        r.check_keys(*o, "crossfeed", {"enabled", "fc", "amount"});
+        r.check_keys(*o, "crossfeed", {"enabled", "fc", "amount", "model"});
         r.boolean(*o, "enabled", "crossfeed", s.crossfeed.enabled);
         r.number(*o, "fc", "crossfeed", s.crossfeed.fc, 100.0, 3000.0);
         r.number(*o, "amount", "crossfeed", s.crossfeed.amount, 0.0, 1.0);
+        r.enumeration(*o, "model", "crossfeed", s.crossfeed.model, kCrossfeedModel);
+    }
+    if (auto* o = r.object(j, "channel", "")) {
+        r.check_keys(*o, "channel", {"width", "mono", "swap", "balance", "invert", "delay_l_ms", "delay_r_ms", "limiter"});
+        r.number(*o, "width", "channel", s.channel.width, 0.0, 2.0);
+        r.boolean(*o, "mono", "channel", s.channel.mono);
+        r.boolean(*o, "swap", "channel", s.channel.swap);
+        r.number(*o, "balance", "channel", s.channel.balance, -1.0, 1.0);
+        r.boolean(*o, "invert", "channel", s.channel.invert);
+        r.number(*o, "delay_l_ms", "channel", s.channel.delay_l_ms, 0.0, 20.0);
+        r.number(*o, "delay_r_ms", "channel", s.channel.delay_r_ms, 0.0, 20.0);
+        r.boolean(*o, "limiter", "channel", s.channel.limiter);
+    }
+    if (auto* o = r.object(j, "stage", "")) read_stage(r, *o, s.stage);
+    if (auto* o = r.object(j, "match", "")) {
+        r.check_keys(*o, "match", {"measure", "compare"});
+        r.boolean(*o, "measure", "match", s.match.measure);
+        r.boolean(*o, "compare", "match", s.match.compare);
     }
     if (auto* o = r.object(j, "volume", "")) {
         r.check_keys(*o, "volume", {"mode", "db"});
@@ -280,6 +392,33 @@ LoadResult settings_from_string(const std::string& text) {
     return settings_from_json(j);
 }
 
+namespace {
+json stage_json(const StageSettings& p) {
+    auto bands = [](const std::vector<StageBandSettings>& v, bool ch) {
+        json a = json::array();
+        for (const auto& b : v) {
+            json x = {{"type", b.type}, {"f", b.f}, {"q", b.q}, {"gain_db", b.gain_db}};
+            if (ch) x["ch"] = b.ch;
+            a.push_back(x);
+        }
+        return a;
+    };
+    json cb = json::array();
+    for (int i = 0; i < 3; ++i) cb.push_back({{"thr_db", p.comp_thr_db[i]}, {"ratio", p.comp_ratio[i]}, {"makeup_db", p.comp_makeup_db[i]}});
+    return {{"lib", p.lib},
+            {"bypass", p.bypass},
+            {"bands", bands(p.bands, true)},
+            {"linear", bands(p.linear, false)},
+            {"ir", {{"path", p.ir_path}, {"gain_db", p.ir_gain_db}}},
+            {"comp",
+             {{"enabled", p.comp}, {"lo", p.comp_lo}, {"hi", p.comp_hi}, {"attack_ms", p.comp_attack_ms}, {"release_ms", p.comp_release_ms}, {"bands", cb}}},
+            {"auto_preamp", p.auto_preamp},
+            {"space",
+             {{"enabled", p.space}, {"hrtf", p.hrtf_path}, {"angle", p.space_angle}, {"room", p.space_room}, {"amount", p.space_amount},
+              {"head", p.space_head}, {"timbre", p.space_timbre}}}};
+}
+}  // namespace
+
 json settings_to_json(const Settings& s) {
     json bands = json::array();
     for (const auto& b : s.eq.bands)
@@ -304,7 +443,18 @@ json settings_to_json(const Settings& s) {
           {"apodize", s.filter.apodize},
           {"double_double", s.filter.double_double}}},
         {"eq", {{"enabled", s.eq.enabled}, {"preamp_db", auto_or(s.eq.preamp_db)}, {"bands", bands}}},
-        {"crossfeed", {{"enabled", s.crossfeed.enabled}, {"fc", s.crossfeed.fc}, {"amount", s.crossfeed.amount}}},
+        {"crossfeed", {{"enabled", s.crossfeed.enabled}, {"fc", s.crossfeed.fc}, {"amount", s.crossfeed.amount}, {"model", to_name(kCrossfeedModel, s.crossfeed.model)}}},
+        {"channel",
+         {{"width", s.channel.width},
+          {"mono", s.channel.mono},
+          {"swap", s.channel.swap},
+          {"balance", s.channel.balance},
+          {"invert", s.channel.invert},
+          {"delay_l_ms", s.channel.delay_l_ms},
+          {"delay_r_ms", s.channel.delay_r_ms},
+          {"limiter", s.channel.limiter}}},
+        {"stage", stage_json(s.stage)},
+        {"match", {{"measure", s.match.measure}, {"compare", s.match.compare}}},
         {"volume", {{"mode", to_name(kVolumeMode, s.volume.mode)}, {"db", s.volume.db}}},
         {"headroom_db", s.headroom_db},
         {"dsd_modulator", {{"order", s.modulator.order}, {"osr", s.modulator.osr}}},

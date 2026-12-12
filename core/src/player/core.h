@@ -153,6 +153,15 @@ struct Player::Impl {
     bool build_designs = false;        // the background build designs a filter (not only loads it from the cache)
     Throughput throughput;             // the chain's speed against real time (PCM)
     std::atomic<double> rt_factor{0};  // its last factor, for other threads (Player::realtime_factor)
+    // The clipped count starts again with every settings change (the host shows what the settings now playing clip),
+    // and once more after the change has glided in (an EQ glides over 50 ms): chain output frames still to go.
+    int64_t clips_settle = 0;
+    std::atomic<int64_t> clips_live{0};   // rep.clipped, for other threads (Player::clipped)
+    void restart_clips(bool settle) {
+        rep.clipped = 0;
+        clips_settle = settle ? std::max(1, crate) / 10 : 0;
+        clips_live.store(0, std::memory_order_relaxed);
+    }
 
     // ------------------------------------------------------------------ small helpers
 

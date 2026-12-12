@@ -12,10 +12,25 @@
 //   "core":    "pcm" | "dsd",
 //   "filter":  { "taps": 16 .. 1048576, "phase": "linear" | "intermediate" | "minimum" | "custom",
 //                "phase_custom": 0 .. 1, "apodize": false, "double_double": false },
-//   "eq":      { "enabled": false, "preamp_db": "auto" | -60 .. 24,
+//   "eq":      { "enabled": false, "preamp_db": "auto" | -60 .. 24,   a number: manual, used as set (it may clip)
 //                "bands": [ { "type": "PK" | "LS" | "HS" | "HP" | "HP24" | "LP" | "LP24" | "NOTCH" | "AP" | "BP",
 //                             "f": Hz, "q": 0.01 .. 100, "gain_db": -30 .. 30, "on": true } ] },
-//   "crossfeed": { "enabled": false, "fc": 100 .. 3000, "amount": 0 .. 1 },
+//   "crossfeed": { "enabled": false, "fc": 100 .. 3000, "amount": 0 .. 1, "model": "mix" | "bs2b" },
+//   "channel": { "width": 0 .. 2, "mono": false, "swap": false, "balance": -1 .. 1, "invert": false,
+//                "delay_l_ms": 0 .. 20, "delay_r_ms": 0 .. 20, "limiter": false },
+//   "stage":   { "lib": "", "bypass": false,          a stage in a shared library (dsp/external.h), "" none
+//                "bands": [ { "type": "PK" | "LSC" | "HSC" | "LP" | "HP" | "NOTCH" | "BP" | "TILT" | "LPN" | "HPN",
+//                             "f": 1 .. 100000 Hz, "q": 0.05 .. 40 (LPN / HPN: the slope, 6 .. 96 dB / octave),
+//                             "gain_db": -30 .. 30, "ch": "L" | "R" | "LR" | "M" | "S" } ],
+//                "linear": [ { "type": "PK" | "LSC" | "HSC" | "LP" | "HP", "f": 1 .. 100000 Hz, "q": 0.05 .. 40,
+//                              "gain_db": -30 .. 30 } ],   no "ch": both channels, as one linear-phase FIR
+//                "ir": { "path": "", "gain_db": -24 .. 12 },
+//                "comp": { "enabled": false, "lo": 40 .. 2000, "hi": 500 .. 16000, "attack_ms": 0.1 .. 200,
+//                          "release_ms": 5 .. 2000, "bands": [ { "thr_db": -60 .. 0, "ratio": 1 .. 20, "makeup_db": -12 .. 12 } x3 ] },
+//                "auto_preamp": true,
+//                "space": { "enabled": false, "hrtf": "", "angle": 10 .. 60, "room": 0 .. 1, "amount": 0 .. 1,
+//                           "head": 0.8 .. 1.2, "timbre": "original" | "speakers" } },   virtual speakers (hrtf: a .dahrtf)
+//   "match":   { "measure": false, "compare": false },   A/B loudness match (dsp/match.h)
 //   "volume":  { "mode": "digital" | "fixed", "db": -120 .. 0 },
 //   "headroom_db": -24 .. 24,
 //   "dsd_modulator": { "order": 5 | 8, "osr": 64 | 128 | 256 | 512 | 1024 },
@@ -41,6 +56,7 @@ inline constexpr OutputApi kDefaultOutputApi = OutputApi::WasapiExclusive;
 // pcm: decoded PCM through the filter / resampler to the device; dsd: PCM converted to DSD by the
 // modulator (DSD files are sent directly in both modes when the device takes DSD).
 enum class CoreMode { Pcm, Dsd };
+enum class CrossfeedModel { Mix, Bs2b };
 // DSD output: auto (ASIO native DSD, else DoP), native, dop, pcm (DSD always converted to PCM).
 enum class DsdMode { Auto, Native, Dop, Pcm };
 // Filter phase: partial minimum phase 0 / 0.5 / 1, or phase_custom.
@@ -110,8 +126,8 @@ struct EqBand {
 
 struct EqSettings {
     bool enabled = false;
-    // nullopt = "auto" (the preamp that keeps the EQ's largest boost from clipping); a value can only
-    // lower it: min(value, auto)
+    // nullopt = "auto" (the preamp that keeps the EQ's largest boost from clipping); a value = a manual
+    // preamp, used as set (no clipping guard)
     std::optional<double> preamp_db;
     std::vector<EqBand> bands;
 };
@@ -120,6 +136,56 @@ struct CrossfeedSettings {
     bool enabled = false;
     double fc = 700.0;           // Hz, 100 .. 3000
     double amount = 0.22;        // 0 .. 1
+    // mix: the direct sound (1 - amount) flat; bs2b: Bauer's, the direct sound a shelf that keeps the centre's highs
+    // (dsp/crossfeed.h)
+    CrossfeedModel model = CrossfeedModel::Mix;
+};
+
+// After the EQ: width (0 = mono, 1 = as is, 2 = twice as wide), swap, balance, polarity, a delay per
+// channel and a -1 dBFS peak limiter (dsp/channel.h).
+struct ChannelSettings {
+    double width = 1.0;
+    bool mono = false;
+    bool swap = false;
+    double balance = 0.0;
+    bool invert = false;
+    double delay_l_ms = 0.0, delay_r_ms = 0.0;
+    bool limiter = false;
+};
+
+// A host's own stage in a shared library (dsp/external.h; MIKU's DSP extensions), after the channel matrix and
+// delays, before the channel limiter. Off when lib is empty.
+struct StageBandSettings {
+    std::string type = "PK";     // PK | LSC | HSC | LP | HP (Q for the shelves too); bands also NOTCH | BP | TILT | LPN | HPN
+                                 // (LPN / HPN: q is the slope in dB / octave, 6 .. 96)
+    double f = 1000.0;
+    double q = 0.7071;
+    double gain_db = 0.0;
+    std::string ch = "L";        // L | R | LR | M | S (bands only; LR: both)
+};
+
+struct StageSettings {
+    std::string lib;             // the library's path; changing it builds a new chain
+    bool bypass = false;         // the input at the same delay
+    std::vector<StageBandSettings> bands, linear;
+    std::string ir_path;
+    double ir_gain_db = 0.0;
+    bool comp = false;
+    double comp_lo = 200.0, comp_hi = 3000.0, comp_attack_ms = 10.0, comp_release_ms = 150.0;
+    double comp_thr_db[3] = {-24, -24, -24}, comp_ratio[3] = {2, 2, 2}, comp_makeup_db[3] = {0, 0, 0};
+    bool auto_preamp = true;
+    // virtual speakers for headphones: a head (HRTF set, .dahrtf), each speaker's angle, the room (dsp/external.h)
+    bool space = false;
+    std::string hrtf_path;
+    double space_angle = 30.0, space_room = 0.3, space_amount = 0.4, space_head = 1.0;
+    std::string space_timbre = "original";   // original | speakers
+};
+
+// The host's "hold to hear the original": measure follows the loudness of what goes into the processing and of what
+// comes out of it (K-weighted, ~3 s); compare plays the input at their ratio (dsp/match.h)
+struct MatchSettings {
+    bool measure = false;
+    bool compare = false;
 };
 
 struct VolumeSettings {
@@ -145,6 +211,9 @@ struct Settings {
     FilterSettings filter;
     EqSettings eq;
     CrossfeedSettings crossfeed;
+    ChannelSettings channel;
+    StageSettings stage;
+    MatchSettings match;
     VolumeSettings volume;
     double headroom_db = 0.0;    // per-track gain (ReplayGain) before the processing chain
     ModulatorSettings modulator;

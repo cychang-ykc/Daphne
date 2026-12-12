@@ -61,6 +61,8 @@ public sealed partial class DaphneEngine : IAudioEngine
     List<int> _asioRates;
     string _asioDriver;
     DateTime _diagAt;
+    long _shownClips;      // the clipped count the signal path was built with
+    DateTime _clipsAt;
     static readonly Dictionary<string, List<int>> s_asioRates = new(StringComparer.OrdinalIgnoreCase);
     DeviceCaps _caps;
     MMDevice _hwDevice;
@@ -132,6 +134,7 @@ public sealed partial class DaphneEngine : IAudioEngine
                         _position = r.GetProperty("position").GetDouble();
                         _duration = r.GetProperty("duration").GetDouble();
                         _report = r.GetProperty("report").Clone();
+                        FollowClips();
                         if (r.TryGetProperty("live", out var lv))
                         {
                             DaphneNative.dc_live_rate(LiveBus.SourceRate);   // the page reports its rate once it runs
@@ -159,6 +162,20 @@ public sealed partial class DaphneEngine : IAudioEngine
             catch (Exception ex) { Log.Error("daphne poll", ex); }
             Thread.Sleep(50);
         }
+    }
+
+    /// <summary>
+    /// The clipped count goes on as it plays and starts again with every settings change: the signal path's note follows it,
+    /// at once when it starts again or begins, otherwise at most once a second.
+    /// </summary>
+    void FollowClips()
+    {
+        long c = _report.TryGetProperty("clipped", out var cl) ? cl.GetInt64() : 0;
+        if (c == _shownClips || (c != 0 && _shownClips != 0 && DateTime.UtcNow - _clipsAt < TimeSpan.FromSeconds(1))) return;
+        _clipsAt = DateTime.UtcNow;
+        _shownClips = c;   // also when the path is not built now
+        _signal = BuildSignal();
+        Changed?.Invoke();
     }
 
     void OnEvent(string json)
@@ -710,7 +727,8 @@ public sealed partial class DaphneEngine : IAudioEngine
         bool sentDirect = isDsd && filter.StartsWith("none (DSD file sent directly)");
         bool dsdFile = sentDirect;
         // DSP: what changes the sound (MIKU's EQ, crossfeed); the volume and ReplayGain have their own rows
-        var dsp = chain.Where(x => x is "eq" or "crossfeed").Select(x => x == "eq" ? "EQ" : "Crossfeed").ToList();
+        var dsp = chain.Where(x => x is "eq" or "crossfeed" or "channel" or "limiter" or "stage")
+            .Select(x => x switch { "eq" => "EQ", "crossfeed" => "Crossfeed", "stage" => DspProcessor.StageProvider?.DspName ?? "DSP 擴充", _ => "聲道" }).Distinct().ToList();
         double rg = SettingsMap.ReplayGainDb(_s, t);
         string format = nativeDsd ? "DSD 原生" : FormatText(devType, dev.GetProperty("bits").GetInt32(), dev.GetProperty("container").GetInt32());
         string volumeMode = dsdFile && _s.VolumeMode == "digital" ? (_caps != null && _caps.HardwareVolume ? "hardware" : "none") : _s.VolumeMode;
@@ -740,8 +758,6 @@ public sealed partial class DaphneEngine : IAudioEngine
         };
         // warnings under the card
         var notes = new List<string>();
-        if (_s.Dsp != null && _s.Dsp.Enabled && (Math.Abs(_s.Dsp.Balance) > 0.001 || _s.Dsp.Invert))
-            notes.Add("Daphne 內核沒有平衡 / 反相，這兩項設定不會作用。");
         if (resFrom > 0)
             notes.Add($"DAC 不支援 {Khz(resFrom)} kHz，這首改以 {Khz(src.GetProperty("rate").GetInt32())} kHz 播放（Daphne 重新取樣，非 bit-perfect）。");
         if (viaMixer)
@@ -751,6 +767,7 @@ public sealed partial class DaphneEngine : IAudioEngine
         if (dsdFile && volumeMode == "none")
             notes.Add("DSD 直送時無法使用數位音量，DAC 會以原始音量輸出，請用 DAC 的音量旋鈕調整。");
         long clipped = _report.TryGetProperty("clipped", out var cl) ? cl.GetInt64() : 0;
+        _shownClips = clipped;
         if (clipped > 0) notes.Add($"已有 {clipped:N0} 個樣本超過滿刻度被削波；請調低數位音量或 EQ 前級。");
         info.Note = notes.Count > 0 ? string.Join("\n", notes) : null;
         info.Custom = BuildPath(t, src, dev, chain, isDsd, sentDirect, nativeDsd, dop, srcRate, devRate, mode, format, volumeMode, rg, notes);

@@ -284,10 +284,12 @@ bool Player::Impl::open_at_rates(int64_t from, std::string* error) {
         tmp_n = dsp;
         io.bytes.assign(dsdenc ? dsdenc->max_bytes(cur->max_output_frames()) : static_cast<size_t>(cur->max_output_frames()) * io.block, 0);
         // a live source is read 10 ms at a time into a short ring: its delay is the live decoder's jitter
-        // buffer, not the player's (N4); a file reads whole chunks into about 0.5 s
+        // buffer, not the player's (N4); a file reads whole chunks into a ring kept short too (a chunk over a device
+        // buffer, at least 150 ms: a DSP change is heard that much later), the whole ring after an underrun
         const bool live = is_live_path(cur_path);
         read_frames = live ? std::clamp(src.rate / 100, 64, kChunk) : kChunk;
-        io.limit = live ? io.live_limit(rep.device.frame_rate()) : 0;
+        io.limit = live ? io.live_limit(rep.device.frame_rate()) : io.play_limit(rep.device.frame_rate());
+        io.underruns_seen = io.dev->stats().underruns.load();
         // what the refill after a seek (a resume) takes from the live decoder at once: the ring up to its
         // limit plus a read, so the decoder holds its target once the ring is full (the prefill reads the
         // silence the decoder returns until it primes)
@@ -350,8 +352,9 @@ void Player::Impl::note_dop_fallback(const std::string& memo_key, int pcm_rate) 
 void Player::Impl::finish_fade() {
     // the next chain becomes current; what it has produced beyond the mixed part plays next
     tl.abs_out += xf.delay_shift;
-    rep.clipped += cur->take_clips();   // its last mixed block
+    (void)cur->take_clips();   // its last mixed block: the old settings
     cur = xf.finish();
+    restart_clips(false);      // the rebuilt chain alone from here (Player::clipped)
     throughput.reset();
     rep.chain = cur->stages();
     rep.filter = report.filter(chain_for(s), dsdenc.get());
@@ -509,6 +512,8 @@ bool Player::Impl::produce() {
     } else {
         rep.clipped += convert_to_device(dsp.data(), static_cast<size_t>(n) * dch, rep.device, io.bytes.data());
         rep.clipped += cur->take_clips() + (xf.next ? xf.next->take_clips() : 0);   // clamped by the final quantizer
+        if (clips_settle > 0 && (clips_settle -= n) <= 0) rep.clipped = 0;   // a change has glided in
+        clips_live.store(rep.clipped, std::memory_order_relaxed);
         io.pend = static_cast<size_t>(n) * io.block;
     }
     work += Throughput::Clock::now() - t2;

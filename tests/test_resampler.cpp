@@ -233,6 +233,7 @@ TEST_CASE("Filter cache: store, load, low parts, prune", "[cache]") {
     const auto dir = test::temp_path("daphne_cache_test");
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
+    test::EnvRestore keep("DAPHNE_FILTER_CACHE");
     test::set_env("DAPHNE_FILTER_CACHE", &dir);
 
     daphne::FilterSettings f;
@@ -297,6 +298,5 @@ TEST_CASE("Filter cache: store, load, low parts, prune", "[cache]") {
     CHECK(std::find(with32.begin(), with32.end(), k32) != with32.end());
     CHECK(daphne::filter_cache_keys_in_use(st, 44100) == usual);   // a usual rate adds nothing
 
-    test::set_env("DAPHNE_FILTER_CACHE", nullptr);
     std::filesystem::remove_all(dir, ec);
 }

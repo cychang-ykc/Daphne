@@ -419,6 +419,7 @@ DC_API int dc_state(dc_player* p, char* out, int len) {
         if (pl) {
             // the report is the one of the last start / change; the speed is measured on as it plays
             j["report"]["realtime"] = pl->realtime_factor();
+            j["report"]["clipped"] = pl->clipped();   // as it plays; since the last settings change
             j["asio_rates"] = pl->asio_rates();
             j["debug"] = json::parse(pl->debug_json(), nullptr, false);
         }

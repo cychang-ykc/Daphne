@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "daphne/engine/chain.h"
+#include "daphne/engine/stages.h"
 
 using namespace daphne;
 
@@ -69,6 +70,10 @@ TEST_CASE("Chain: stage order and which stages appear", "[chain]") {
     s.eq.bands = {{EqType::PK, 1000.0, 1.0, 3.0, true}};
     CHECK(stages(s, source(44100, 6, 24), device(176400, 2, SampleType::Int32, 32)) ==
           std::vector<std::string>{"downmix", "volume", "crossfeed", "eq", "resampler", "quantizer"});
+    // the channel tools after the EQ, at the source rate
+    Settings c;
+    c.channel.swap = true;
+    CHECK(stages(c, source(44100, 2, 16), device(44100, 2, SampleType::Int32, 32)) == std::vector<std::string>{"channel", "quantizer"});
     // apodizing at the source rate: the resampler runs at 1x
     Settings a;
     a.filter.apodize = true;
@@ -243,4 +248,59 @@ TEST_CASE("Chain: samples the final quantizer clamps are counted", "[chain]") {
     REQUIRE(b.build(s, source(44100, 2, 24), device(44100, 2, SampleType::Int24In32, 24), 4096, &e));
     b.process(x.data(), 4096, y.data());
     CHECK(b.take_clips() == 0);
+}
+
+TEST_CASE("Chain: the automatic preamp leaves a width above 1 room; width 1 stays the identity", "[chain]") {
+    // a -1 dBFS 1 kHz tone hard left; the largest gain of width w is w (a signal opposite in the two channels)
+    auto peak = [](double width, bool autoPre, double volume_db) {
+        Settings s;
+        s.volume.mode = VolumeMode::Digital;
+        s.volume.db = volume_db;
+        s.channel.width = width;
+        if (!autoPre) s.eq.preamp_db = 0.0;
+        DspChain c;
+        std::string e;
+        REQUIRE(c.build(s, source(48000, 2, 0), device(48000, 2, SampleType::Float64, 64), 4096, &e));
+        std::vector<double> x(2 * 4096), y(2 * 4096);
+        double p = 0;
+        for (int b = 0; b < 12; ++b) {
+            for (int i = 0; i < 4096; ++i) x[2 * i] = 0.8912509381337456 * std::sin(2 * 3.14159265358979323846 * 1000.0 * (b * 4096 + i) / 48000.0), x[2 * i + 1] = 0.0;
+            REQUIRE(c.process(x.data(), 4096, y.data()) == 4096);
+            if (b > 2) for (double v : y) p = std::max(p, std::abs(v));
+        }
+        return 20 * std::log10(p);
+    };
+    CHECK(peak(1.25, true, 0.0) < -1.0);                         // was +0.02 dBFS
+    CHECK(peak(1.5, true, 0.0) < -1.0);                          // was +0.94 dBFS
+    CHECK(peak(1.25, false, 0.0) == Catch::Approx(0.02).margin(0.02));   // a manual preamp: as set
+    CHECK(peak(1.5, true, -6.0) == Catch::Approx(-6.0 - 1.0 + 1.94).margin(0.02));   // the volume already leaves room
+    Settings id;
+    id.channel.width = 1.0;
+    CHECK_FALSE(channel_on(id.channel));
+}
+
+TEST_CASE("Chain: a manual EQ preamp is used as set and may clip; the automatic one does not", "[chain]") {
+    // a -1 dBFS 1 kHz tone in both channels through a +12 dB, Q 1 peaking band at 1 kHz; the peak of the
+    // float64 output (nothing clamps it), from the fourth block on
+    auto peak = [](bool autoPre) {
+        Settings s;
+        s.eq.enabled = true;
+        s.eq.bands = {{EqType::PK, 1000.0, 1.0, 12.0, true}};
+        if (!autoPre) s.eq.preamp_db = 0.0;
+        DspChain c;
+        std::string e;
+        REQUIRE(c.build(s, source(48000, 2, 0), device(48000, 2, SampleType::Float64, 64), 4096, &e));
+        std::vector<double> x(2 * 4096), y(2 * 4096);
+        double p = 0;
+        for (int b = 0; b < 12; ++b) {
+            for (int i = 0; i < 4096; ++i) x[2 * i] = x[2 * i + 1] = 0.8912509381337456 * std::sin(2 * 3.14159265358979323846 * 1000.0 * (b * 4096 + i) / 48000.0);
+            REQUIRE(c.process(x.data(), 4096, y.data()) == 4096);
+            if (b > 2) for (double v : y) p = std::max(p, std::abs(v));
+        }
+        return p;
+    };
+    const double manual = peak(false), automatic = peak(true);
+    CHECK(manual > 1.0);                                                     // over 0 dBFS: not lowered
+    CHECK(20 * std::log10(manual) == Catch::Approx(-1.0 + 12.0).margin(0.1));   // the band's full gain
+    CHECK(automatic <= 1.0);
 }
