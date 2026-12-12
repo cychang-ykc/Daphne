@@ -178,7 +178,7 @@ function build(host, s, o, t) {
   // loudness: MIKU's own shelves (Dsp.cs LoudnessBands): up to +8 dB at 100 Hz and +4 dB at 10 kHz
   const ls = clamp(Number.isFinite(+d.loudness) ? +d.loudness : 50, 0, 100) / 100;
   if (dsp && d.loudnessOn && ls > 0) { band({ type: 'LSC', fc: 100, gain: 8 * ls, q: 0.7 }); band({ type: 'HSC', fc: 10000, gain: 4 * ls, q: 0.7 }); }
-  j.eq = { enabled: dsp && bands.length > 0, bands, preamp_db: dsp && !d.autoPreamp ? Math.min(0, +d.preampDb || 0) : 'auto' };
+  j.eq = { enabled: dsp && bands.length > 0, bands, preamp_db: dsp && !d.autoPreamp ? clamp(+d.preampDb || 0, -24, 6) : 'auto' };
   // MIKU's crossfeed feed (direct vs crossfed level in dB) → the mix amount k: k / (1 - k) = 10^(-feed / 20)
   const cf = d.crossfeed || {};
   const r = Math.pow(10, -(Number.isFinite(+cf.feed) ? +cf.feed : 4.5) / 20);

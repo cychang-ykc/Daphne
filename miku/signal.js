@@ -113,7 +113,7 @@ function buildPath(ctx) {
   if (chain.includes('eq')) {
     const on = d.eqOn ? (d.bands || []).filter(b => b.on !== false) : [];
     const q = b => String(+(+b.q || 0).toFixed(2));
-    const lines = ['前級：' + (d.autoPreamp ? '自動' : db(Math.min(0, +d.preampDb || 0)))];
+    const lines = ['前級：' + (d.autoPreamp ? '自動' : db(Math.min(6, Math.max(-24, +d.preampDb || 0))))];
     for (const b of on) {
       const t = String(b.type || 'PK').toUpperCase();
       lines.push(['LP', 'LPQ', 'HP', 'HPQ'].includes(t) ? `${bandName(t)} ${hz(+b.fc)} · Q ${q(b)}` : `${bandName(t)} ${hz(+b.fc)} · ${db(+b.gain || 0)} · Q ${q(b)}`);

@@ -278,3 +278,29 @@ TEST_CASE("Chain: the automatic preamp leaves a width above 1 room; width 1 stay
     id.channel.width = 1.0;
     CHECK_FALSE(channel_on(id.channel));
 }
+
+TEST_CASE("Chain: a manual EQ preamp is used as set and may clip; the automatic one does not", "[chain]") {
+    // a -1 dBFS 1 kHz tone in both channels through a +12 dB, Q 1 peaking band at 1 kHz; the peak of the
+    // float64 output (nothing clamps it), from the fourth block on
+    auto peak = [](bool autoPre) {
+        Settings s;
+        s.eq.enabled = true;
+        s.eq.bands = {{EqType::PK, 1000.0, 1.0, 12.0, true}};
+        if (!autoPre) s.eq.preamp_db = 0.0;
+        DspChain c;
+        std::string e;
+        REQUIRE(c.build(s, source(48000, 2, 0), device(48000, 2, SampleType::Float64, 64), 4096, &e));
+        std::vector<double> x(2 * 4096), y(2 * 4096);
+        double p = 0;
+        for (int b = 0; b < 12; ++b) {
+            for (int i = 0; i < 4096; ++i) x[2 * i] = x[2 * i + 1] = 0.8912509381337456 * std::sin(2 * 3.14159265358979323846 * 1000.0 * (b * 4096 + i) / 48000.0);
+            REQUIRE(c.process(x.data(), 4096, y.data()) == 4096);
+            if (b > 2) for (double v : y) p = std::max(p, std::abs(v));
+        }
+        return p;
+    };
+    const double manual = peak(false), automatic = peak(true);
+    CHECK(manual > 1.0);                                                     // over 0 dBFS: not lowered
+    CHECK(20 * std::log10(manual) == Catch::Approx(-1.0 + 12.0).margin(0.1));   // the band's full gain
+    CHECK(automatic <= 1.0);
+}

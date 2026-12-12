@@ -12,7 +12,7 @@
 //   "core":    "pcm" | "dsd",
 //   "filter":  { "taps": 16 .. 1048576, "phase": "linear" | "intermediate" | "minimum" | "custom",
 //                "phase_custom": 0 .. 1, "apodize": false, "double_double": false },
-//   "eq":      { "enabled": false, "preamp_db": "auto" | -60 .. 24,
+//   "eq":      { "enabled": false, "preamp_db": "auto" | -60 .. 24,   a number: manual, used as set (it may clip)
 //                "bands": [ { "type": "PK" | "LS" | "HS" | "HP" | "HP24" | "LP" | "LP24" | "NOTCH" | "AP" | "BP",
 //                             "f": Hz, "q": 0.01 .. 100, "gain_db": -30 .. 30, "on": true } ] },
 //   "crossfeed": { "enabled": false, "fc": 100 .. 3000, "amount": 0 .. 1, "model": "mix" | "bs2b" },
@@ -126,8 +126,8 @@ struct EqBand {
 
 struct EqSettings {
     bool enabled = false;
-    // nullopt = "auto" (the preamp that keeps the EQ's largest boost from clipping); a value can only
-    // lower it: min(value, auto)
+    // nullopt = "auto" (the preamp that keeps the EQ's largest boost from clipping); a value = a manual
+    // preamp, used as set (no clipping guard)
     std::optional<double> preamp_db;
     std::vector<EqBand> bands;
 };

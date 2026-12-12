@@ -163,7 +163,7 @@ public sealed partial class DaphneEngine
         if (chain.Contains("eq") && d != null)
         {
             var on = d.EqOn ? d.Bands.Where(b => b.On).ToList() : new List<EqBand>();
-            var lines = new List<string> { "前級：" + (d.AutoPreamp ? "自動" : Db(Math.Min(0, d.PreampDb))) };
+            var lines = new List<string> { "前級：" + (d.AutoPreamp ? "自動" : Db(Math.Clamp(d.PreampDb, -24, 6))) };
             lines.AddRange(on.Select(b => b.Type is "LP" or "HP"
                 ? $"{BandName(b.Type)} {Hz(b.Fc)} · Q {b.Q.ToString("0.##", CultureInfo.InvariantCulture)}"
                 : $"{BandName(b.Type)} {Hz(b.Fc)} · {Db(b.Gain)} · Q {b.Q.ToString("0.##", CultureInfo.InvariantCulture)}"));

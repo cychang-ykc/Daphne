@@ -146,7 +146,7 @@ static class SettingsMap
         double ls = Math.Clamp(d?.Loudness ?? 50, 0, 100) / 100;
         if (dsp && d.LoudnessOn && ls > 0) { Band("LSC", 100, 8 * ls, 0.7, true); Band("HSC", 10000, 4 * ls, 0.7, true); }
         var eq = new JsonObject { ["enabled"] = dsp && bands.Count > 0, ["bands"] = bands };
-        eq["preamp_db"] = dsp && !d.AutoPreamp ? JsonValue.Create(Math.Min(0, d.PreampDb)) : JsonValue.Create("auto");
+        eq["preamp_db"] = dsp && !d.AutoPreamp ? JsonValue.Create(Math.Clamp(d.PreampDb, -24, 6)) : JsonValue.Create("auto");
         j["eq"] = eq;
         // MIKU's crossfeed feed (direct vs crossfed level in dB) → the mix amount k: k / (1 - k) = 10^(-feed / 20)
         double r = Math.Pow(10, -(d?.Crossfeed?.Feed ?? 4.5) / 20);

@@ -100,6 +100,7 @@
 
 ## 已知問題（暫不處理）
 
+- **EQ 開著但沒有任何頻帶時的手動前級**（N17）：Daphne 的 EQ 要有至少一段才會開啟（`make_peq_params` 的 `p->enabled` 需要有 section），所以 EQ 開著、手動前級、卻沒有任何啟用的頻帶時，Daphne 不套用前級；MIKU 自己的核心（`Dsp.cs` 的 `DspGraph.Build`）會套用。兩者不同，之後決定是否對齊（MIKU 送 `eq.enabled` 時也要求至少一個頻帶）。
 - **短環形緩衝的第一次 underrun**（PR #85，N4「環形緩衝的填入量」）：檔案播放的環只填約 150 ms（一個讀取區塊 + 一個裝置緩衝），第一次 underrun 一定會斷音一次，之後才改用整個環（約 0.5 s）。需要在較慢的電腦、很長的濾波器（例如 131072 taps 以上的升頻）與 DSD 路徑（dsd 核心、DSD 轉 PCM）上實際量測，再決定是否要對這些情況一開始就維持 0.5 s。
 - **外部模組的閒置回報**（N29）：`External::is_identity()` 在 `set_params()` 收到新參數時就回報閒置（bypass 或什麼都沒開），模組還在切換或淡出時，報告會短暫顯示沒有 DSP（MIKU 的 DSP 標示提早熄滅、bit-perfect 提早出現）。可以比照 `Peq` 等區塊，淡出結束才回報閒置。
 - **已發行的外部模組改用 `prodsp.h`**（N29）：MIKU Pro DSP / De-Asspy 目前各自定義介面結構。應改為 include 共用的 `dsp/include/daphne/dsp/prodsp.h`，函式型別才與主程式呼叫的完全相同（UBSan 的 function 檢查）；位元組排列已由 `tests/test_external.cpp` 的排列測試保證與舊版相容，改用之後不需要重新協調 ABI。

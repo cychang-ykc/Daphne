@@ -19,8 +19,8 @@ std::unique_ptr<dsp::PeqParams> make_peq_params(const EqSettings& s, double fs, 
     p->sections = dsp::design_peq(bands, fs);
     if (p->sections.size() > static_cast<size_t>(dsp::Peq::kMaxSections)) p->sections.resize(dsp::Peq::kMaxSections);
     const double need = dsp::peq_auto_preamp_db(bands, p->sections, fs);   // -(the largest gain + 0.2), or 0
-    double pre = std::min(0.0, need + std::max(0.0, room_db));
-    if (s.preamp_db) pre = std::min(*s.preamp_db, pre);
+    // A manual preamp is used as set: it may clip, as in MIKU's own core.
+    const double pre = s.preamp_db ? *s.preamp_db : std::min(0.0, need + std::max(0.0, room_db));
     p->preamp = std::pow(10.0, pre / 20.0);
     p->enabled = s.enabled && !p->sections.empty();
     if (peak_db) *peak_db = p->enabled ? pre + std::max(0.0, -need - 0.2) : 0.0;

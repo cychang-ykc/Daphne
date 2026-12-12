@@ -80,7 +80,7 @@ TEST_CASE("EQ design: peaking, shelves, pass filters", "[eq]") {
     CHECK(design_peq(bands, fs).size() == 1);
 }
 
-TEST_CASE("EQ automatic preamp: response peak + overshoot + 0.2 dB, manual only lowers", "[eq]") {
+TEST_CASE("EQ automatic preamp: response peak + overshoot + 0.2 dB; a manual one is used as set", "[eq]") {
     const double fs = 48000;
     std::vector<PeqBand> bands = {{true, PeqType::Peaking, 1000.0, 6.0, 0.5}};   // Q <= 0.7071: no overshoot term
     auto s = design_peq(bands, fs);
@@ -99,15 +99,21 @@ TEST_CASE("EQ automatic preamp: response peak + overshoot + 0.2 dB, manual only 
     CHECK(db(p->preamp) == Catch::Approx(-6.2).margin(0.01));
     e.preamp_db = -10.0;
     CHECK(db(daphne::make_peq_params(e, fs)->preamp) == Catch::Approx(-10.0));
-    e.preamp_db = -2.0;   // above the automatic one: the automatic one stays
-    CHECK(db(daphne::make_peq_params(e, fs)->preamp) == Catch::Approx(-6.2).margin(0.01));
+    e.preamp_db = -2.0;   // above the automatic one: used as set (it may clip)
+    CHECK(db(daphne::make_peq_params(e, fs)->preamp) == Catch::Approx(-2.0));
+    e.preamp_db = 0.0;
+    CHECK(db(daphne::make_peq_params(e, fs)->preamp) == Catch::Approx(0.0).margin(1e-9));
+    e.preamp_db = 6.0;    // a gain, as MIKU's slider allows
+    CHECK(db(daphne::make_peq_params(e, fs)->preamp) == Catch::Approx(6.0));
     // the digital volume before the EQ leaves room: the automatic preamp lowers only what is left over
     e.preamp_db.reset();
     CHECK(db(daphne::make_peq_params(e, fs, 10.0)->preamp) == Catch::Approx(0.0).margin(1e-9));
     CHECK(db(daphne::make_peq_params(e, fs, 4.0)->preamp) == Catch::Approx(-2.2).margin(0.01));
     CHECK(db(daphne::make_peq_params(e, fs, -3.0)->preamp) == Catch::Approx(-6.2).margin(0.01));   // a gain: no room
-    e.preamp_db = -8.0;   // a manual one still goes lower
+    e.preamp_db = -8.0;   // the room does not change a manual one
     CHECK(db(daphne::make_peq_params(e, fs, 10.0)->preamp) == Catch::Approx(-8.0));
+    e.preamp_db = -2.0;
+    CHECK(db(daphne::make_peq_params(e, fs, 10.0)->preamp) == Catch::Approx(-2.0));
     e.bands[0].on = false;
     CHECK_FALSE(daphne::make_peq_params(e, fs)->enabled);
 }
