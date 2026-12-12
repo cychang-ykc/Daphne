@@ -352,8 +352,9 @@ void Player::Impl::note_dop_fallback(const std::string& memo_key, int pcm_rate) 
 void Player::Impl::finish_fade() {
     // the next chain becomes current; what it has produced beyond the mixed part plays next
     tl.abs_out += xf.delay_shift;
-    rep.clipped += cur->take_clips();   // its last mixed block
+    (void)cur->take_clips();   // its last mixed block: the old settings
     cur = xf.finish();
+    restart_clips(false);      // the rebuilt chain alone from here (Player::clipped)
     throughput.reset();
     rep.chain = cur->stages();
     rep.filter = report.filter(chain_for(s), dsdenc.get());
@@ -511,6 +512,8 @@ bool Player::Impl::produce() {
     } else {
         rep.clipped += convert_to_device(dsp.data(), static_cast<size_t>(n) * dch, rep.device, io.bytes.data());
         rep.clipped += cur->take_clips() + (xf.next ? xf.next->take_clips() : 0);   // clamped by the final quantizer
+        if (clips_settle > 0 && (clips_settle -= n) <= 0) rep.clipped = 0;   // a change has glided in
+        clips_live.store(rep.clipped, std::memory_order_relaxed);
         io.pend = static_cast<size_t>(n) * io.block;
     }
     work += Throughput::Clock::now() - t2;

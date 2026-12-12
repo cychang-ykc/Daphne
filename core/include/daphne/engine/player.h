@@ -36,7 +36,8 @@ struct PlayReport {
     int64_t frames_played = 0;   // device frames written
     int64_t underruns = 0;
     int64_t event_timeouts = 0;
-    int64_t clipped = 0;         // samples clamped to full scale (final quantizer, device conversion) or NaN
+    int64_t clipped = 0;         // samples clamped to full scale (final quantizer, device conversion) or NaN, since the
+                                 // start or the last settings change (Player::clipped)
     int64_t max_interval_us = 0;
     double latency_ms = 0;
     double realtime_factor = 0;       // PCM: audio seconds the chain produces per second of work (last 2 s; 0 = not measured yet)
@@ -143,6 +144,9 @@ public:
     // The processing speed against real time while playing (PlayReport::realtime_factor, updated every 2 s of
     // audio; 0 before the first measurement and for DSD files sent directly).
     double realtime_factor() const;
+    // Samples clipped since the last settings change (PlayReport::clipped as it plays): apply() starts it again,
+    // and again once the change has glided in, so it counts what the new settings clip.
+    int64_t clipped() const;
 
     // Transport (handled by the DSP thread at chunk boundaries; the device stays open).
     // Pause: the device keeps running, PCM fades out (20 ms), DSD gets DSD / DoP silence.

@@ -530,6 +530,34 @@ TEST_CASE("Player: a volume change is applied in place", "[player]") {
     CHECK(peak == Catch::Approx(0.25).margin(0.002));
 }
 
+TEST_CASE("Player: a settings change starts the clipped count again", "[player]") {
+    // the host shows how many samples clip: after a change, what the new settings clip, not the old ones
+    Rig r;
+    r.dev->speed = 1.0;
+    r.sources["sine"] = sine(44100, 1000.0, 4.0, 0.9);
+    Settings s;
+    s.eq.enabled = true;
+    s.eq.bands = {{EqType::PK, 100.0, 1.0, 1.0, true}};
+    s.eq.preamp_db = 6.0;   // 0.9 -> 1.8: clips
+    REQUIRE(r.start("sine", s));
+    auto wait_for = [&](auto ok) {
+        const auto t0 = std::chrono::steady_clock::now();
+        while (!ok() && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3)) sleep_s(0.005);
+        return ok();
+    };
+    REQUIRE(wait_for([&] { return r.player->clipped() > 1000; }));
+    s.eq.preamp_db = -6.0;   // 0.45: nothing clips
+    r.player->apply(s, OutputChoice{});
+    REQUIRE(wait_for([&] { return r.player->clipped() == 0; }));
+    sleep_s(0.4);   // past the 50 ms glide and the 0.1 s after it
+    CHECK(r.player->clipped() == 0);
+    s.eq.preamp_db = 6.0;   // and it counts again
+    r.player->apply(s, OutputChoice{});
+    CHECK(wait_for([&] { return r.player->clipped() > 0; }));
+    r.player->stop();
+    r.finish();
+}
+
 TEST_CASE("Player: a file's ring is short, so a change applied in place is heard soon", "[player]") {
     // the change applies where the ring is filled: what the ring holds is how late it is heard. A file's ring is kept
     // at a chunk over a device buffer (at least 150 ms), not the whole ring (0.74 s here)
