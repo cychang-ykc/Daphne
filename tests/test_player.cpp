@@ -21,6 +21,7 @@
 
 #include "daphne/engine/dsd_file.h"
 #include "daphne/engine/file_bytes.h"
+#include "daphne/engine/filters.h"
 #include "daphne/engine/live_source.h"
 #include "daphne/engine/player.h"
 #include "daphne/engine/settings.h"
@@ -343,6 +344,16 @@ TEST_CASE("Player: gapless to another rate on the same output goes through the n
     Settings s;
     s.output.rate = "176400";
     s.filter.taps = 256;
+    // The next chain must be ready before "a" has played out (0.75 s at 4x). Designing its filter takes about 1 s in a
+    // debug build: it is designed here into a cache of this test's own, so the join is tested, not the machine's speed
+    // (the user's cache is not touched).
+    test::EnvRestore keep("DAPHNE_FILTER_CACHE");
+    const auto cache = test::temp_path("daphne_gapless_cross_cache");
+    std::error_code ec;
+    std::filesystem::remove_all(cache, ec);
+    test::set_env("DAPHNE_FILTER_CACHE", &cache);
+    design_filter(s.filter, 88200, 176400);
+    REQUIRE(filter_cached(s.filter, 88200, 176400));
     REQUIRE(r.start("a", s));
     r.player->set_next(platform::path_from_utf8("b"));
     r.finish();
@@ -358,6 +369,7 @@ TEST_CASE("Player: gapless to another rate on the same output goes through the n
     CHECK(longest_quiet(y, 2, 1000, 4 * 176400 - 1000) < 10);
     CHECK(frequency(y, 2, 3 * 176400 + 20000, 4 * 176400 - 20000, 176400) == Catch::Approx(1000.0).margin(0.5));
     r.dump("gapless_cross");
+    std::filesystem::remove_all(cache, ec);
 }
 
 TEST_CASE("Player: seek resumes at the frame asked for", "[player]") {

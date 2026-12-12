@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <optional>
 #include <string>
 
 #include <dr_libs/dr_wav.h>
@@ -35,6 +36,28 @@ inline void set_env(const char* name, const std::filesystem::path* value) {
     else unsetenv(name);
 #endif
 }
+
+// Puts a variable back as it was when the scope began (set or not). The tests share the process's environment: a test
+// that set a variable and then removed it left the tests after it with something they did not ask for (test_player's
+// DAPHNE_FILTER_CACHE=off became the user's filter cache once test_capi had run).
+class EnvRestore {
+public:
+    explicit EnvRestore(const char* name) : name_(name), was_(daphne::platform::get_env(name)) {}
+    ~EnvRestore() {
+        if (was_) {
+            const auto v = daphne::platform::path_from_utf8(*was_);
+            set_env(name_, &v);
+        } else {
+            set_env(name_, nullptr);
+        }
+    }
+    EnvRestore(const EnvRestore&) = delete;
+    EnvRestore& operator=(const EnvRestore&) = delete;
+
+private:
+    const char* name_;
+    std::optional<std::string> was_;
+};
 
 #ifdef _WIN32
 // An absolute path with \\?\ in front, made here, not by platform::long_path: the long-path tests set their files up
