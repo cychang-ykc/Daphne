@@ -41,18 +41,19 @@ bool Player::Impl::restart(const Settings& ns, const OutputChoice& no, bool drai
     queue.drop();   // built for the old settings / device
     if (io.dev && !io.eof && !io.dev->failed() && drain) {
         // play what is queued, fade the next chunk out, let the device drain, resume there
-        while (!io.push()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        from = std::max<int64_t>(0, (tl.abs_out - (cur ? cur->content_delay() : 0)) / std::max(1, ratio));
-        fade_out_len = std::max<int64_t>(1, crate / 50);   // 20 ms
-        fade_out_next = true;
-        if (produce())
-            while (!io.push()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        push_dsd_idle(50);
-        push_pcm_silence(200);
-        io.eof = true;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        while (!io.dev->drained() && !io.dev->failed() && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        // (a device that takes nothing, or a stop meanwhile: the drain is given up, the device is reopened as it is)
+        lead_left = 0;
+        if (push_wait(true)) {
+            from = std::max<int64_t>(0, (tl.abs_out - (cur ? cur->content_delay() : 0)) / std::max(1, ratio));
+            fade_out_len = std::max<int64_t>(1, crate / 50);   // 20 ms
+            fade_out_next = true;
+            if ((!produce() || push_wait(true)) && push_dsd_idle(50) && push_pcm_silence(200)) {
+                io.eof = true;
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                while (!cancel && !io.dev->drained() && !io.dev->failed() && std::chrono::steady_clock::now() < deadline)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
     }
     want_fade_in = true;
     // `from` is on the stream timeline. With gapless tracks the decoder may have moved on: resume in

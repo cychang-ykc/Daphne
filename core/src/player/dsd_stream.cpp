@@ -3,25 +3,62 @@
 
 namespace daphne {
 
-void Player::Impl::push_dsd_idle(int ms) {
-    if (!dsdenc) return;
+bool Player::Impl::push_wait(bool stop_on_cancel) {
+    size_t last = io.pend_off;
+    auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!io.push()) {
+        if (io.dev->failed() || (stop_on_cancel && cancel)) break;
+        const auto now = std::chrono::steady_clock::now();
+        if (io.pend_off != last) last = io.pend_off, until = now + std::chrono::seconds(2);   // it takes: wait on
+        if (now >= until) {
+            event("output: the device took nothing for 2 s; what was queued for it is dropped");
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (io.pend_off >= io.pend) return true;
+    io.pend = io.pend_off = 0;
+    return false;
+}
+
+bool Player::Impl::push_dsd_idle(int ms, bool stop_on_cancel) {
+    if (!dsdenc) return true;
     dsd_bytes.clear();
     dsdenc->idle(rep.device.frame_rate() * ms / 1000, dsd_bytes);
     if (io.bytes.size() < dsd_bytes.size()) io.bytes.resize(dsd_bytes.size());
     std::copy(dsd_bytes.begin(), dsd_bytes.end(), io.bytes.begin());
     io.pend = dsd_bytes.size();
     io.pend_off = 0;
-    while (!io.push()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    return push_wait(stop_on_cancel);
 }
 
-void Player::Impl::push_pcm_silence(int ms) {
-    if (!dsdenc || !dsdenc->dop()) return;
+bool Player::Impl::push_pcm_silence(int ms, bool stop_on_cancel) {
+    if (!dsdenc || !dsdenc->dop()) return true;
     const size_t n = static_cast<size_t>(rep.device.frame_rate()) * ms / 1000 * io.block;
     if (io.bytes.size() < n) io.bytes.resize(n);
     std::fill(io.bytes.begin(), io.bytes.begin() + static_cast<std::ptrdiff_t>(n), 0);
     io.pend = n;
     io.pend_off = 0;
-    while (!io.push()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    return push_wait(stop_on_cancel);
+}
+
+void Player::Impl::queue_lead_in(int ms) {
+    lead_left = dsdenc ? static_cast<int64_t>(rep.device.frame_rate()) * ms / 1000 : 0;
+}
+
+bool Player::Impl::lead_piece() {
+    if (lead_left <= 0 || !dsdenc || io.block <= 0) return false;
+    // a piece no larger than the chunk buffer (io.bytes keeps its size: the prefill and refill loops wait room for it)
+    const int64_t most = std::max<int64_t>(1, static_cast<int64_t>(io.bytes.size()) / io.block);
+    const int64_t n = std::min(lead_left, most);
+    dsd_bytes.clear();
+    dsdenc->idle(static_cast<int>(n), dsd_bytes);
+    if (io.bytes.size() < dsd_bytes.size()) io.bytes.resize(dsd_bytes.size());
+    std::copy(dsd_bytes.begin(), dsd_bytes.end(), io.bytes.begin());
+    io.pend = dsd_bytes.size();
+    io.pend_off = 0;
+    lead_left -= n;
+    return true;
 }
 
 void Player::Impl::queue_end() {
@@ -137,13 +174,14 @@ bool Player::Impl::open_dsd(int64_t from, std::string* error) {
         end_pad = 0;
         io.eof = false;
         io.pend = io.pend_off = 0;
+        lead_left = 0;
         io.ring = std::make_unique<ByteRing>(io.ring_bytes(rep.device.frame_rate()));
         dsd_in.assign(static_cast<size_t>(kChunk) * 4 * di.channels, 0);
         io.bytes.assign(static_cast<size_t>(kChunk) * 4 * io.block, 0);
         io.limit = io.chunk = 0;
         // silence first, so the DAC has switched to DSD and locked before the music (output.dsd_lead_in_ms;
         // at least 30 ms after a restart)
-        push_dsd_idle(std::max(s.output.dsd_lead_in_ms, want_fade_in ? 30 : 0));
+        queue_lead_in(std::max(s.output.dsd_lead_in_ms, want_fade_in ? 30 : 0));
         while (!cancel && io.room() >= io.chunk_bytes()) {
             if (!produce_dsd()) {
                 io.eof = true;
@@ -174,6 +212,7 @@ bool Player::Impl::open_dsd(int64_t from, std::string* error) {
 
 bool Player::Impl::produce_dsd() {
     if (io.pend_off < io.pend) return true;
+    if (lead_piece()) return true;
     const int n = dsdf->read(dsd_in.data(), kChunk * 4);
     if (n <= 0) return false;
     dsd_bytes.clear();
@@ -196,12 +235,10 @@ bool Player::Impl::handle_dsd(const Settings& ns, const OutputChoice& no, bool r
     }
     const int64_t from = heard_position();
     io.drop_if_paused();
-    if (!reset) {
-        push_dsd_idle(50);
-        push_pcm_silence(200);
+    if (!reset && io.dev && push_dsd_idle(50) && push_pcm_silence(200)) {
         io.eof = true;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        while (io.dev && !io.dev->drained() && !io.dev->failed() && std::chrono::steady_clock::now() < deadline)
+        while (!cancel && !io.dev->drained() && !io.dev->failed() && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     if (io.dev) io.dev->stop();

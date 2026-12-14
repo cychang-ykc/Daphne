@@ -39,6 +39,7 @@ struct FakeDevice {
     int mixer_rate = 0;                              // nonzero: a shared mixer at this rate resamples every stream
     double start_s = 0;                              // start() returns this long after the device runs (a slow driver)
     std::atomic<bool> request_reset{false};          // the "driver" asks to be reopened
+    std::atomic<bool> stall{false};                  // the device takes nothing (and does not fail): a hung driver
 
     size_t frames() {
         std::lock_guard<std::mutex> l(m);
@@ -134,6 +135,10 @@ private:
             while (!stop_ && !eof_->load() && !paused() && ring_->readable() < need && std::chrono::steady_clock::now() < deadline)
                 std::this_thread::sleep_for(std::chrono::microseconds(100));
             if (stop_) break;
+            if (d_->stall) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
             const bool was_paused = paused(), was_drained = drained_;
             if (feeder_.fill(buf.data(), n, ring_, eof_->load(), stats_)) drained_ = true;
             stats_.callbacks++;

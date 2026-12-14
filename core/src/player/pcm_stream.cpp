@@ -169,6 +169,7 @@ bool Player::Impl::open_at_rates(int64_t from, std::string* error) {
         tail_zeros = -1;
         io.eof = false;
         io.pend = io.pend_off = 0;
+        lead_left = 0;
         xf.fading = false;
         xf.next.reset();
         xf.clear();
@@ -299,7 +300,7 @@ bool Player::Impl::open_at_rates(int64_t from, std::string* error) {
         const int read_out = static_cast<int>((static_cast<int64_t>(read_frames) * crate + src.rate - 1) / src.rate);   // chain frames per read
         io.chunk = !live ? 0 : dsdenc ? dsdenc->max_bytes(read_out) : static_cast<size_t>(read_out) * io.block;
         // DSD: silence first, so the DAC has switched to DSD and locked before the music (output.dsd_lead_in_ms)
-        if (dsdenc) push_dsd_idle(s.output.dsd_lead_in_ms);
+        if (dsdenc) queue_lead_in(s.output.dsd_lead_in_ms);
         while (!cancel && io.room() >= io.chunk_bytes()) {   // prefill
             if (!produce()) {
                 io.eof = true;
@@ -424,6 +425,7 @@ std::unique_ptr<DspChain> Player::Impl::take_warm() {
 
 bool Player::Impl::produce() {
     if (io.pend_off < io.pend) return true;
+    if (lead_piece()) return true;
     // the chain's work on this chunk (Throughput): not the decoder, a gapless switch or the carried output
     Throughput::Clock::duration work{};
     bool carried = false;

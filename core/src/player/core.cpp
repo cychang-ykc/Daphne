@@ -82,7 +82,7 @@ void Player::Impl::kick_cache_trim() {
 }
 
 int64_t Player::Impl::heard_out() const {
-    int64_t q = std::max<int64_t>(0, io.queued_frames() - end_pad);   // the silence after the end is not music
+    int64_t q = std::max<int64_t>(0, io.queued_frames() + lead_left - end_pad);   // the silence after the end is not music
     if (rep.device.rate > 0 && crate != rep.device.frame_rate()) q = q * crate / rep.device.frame_rate();   // DoP frames -> chain frames
     return tl.abs_out - q;
 }
@@ -128,6 +128,7 @@ bool Player::Impl::do_seek(double sec) {
     check_switch();
     io.ring->clear();
     io.pend = io.pend_off = 0;
+    lead_left = 0;   // the device plays already: the DAC has locked
     cross_join.clear();   // the old chain's tail is not played after a seek
     std::string e;
     if (!tl.switches.empty()) {
@@ -518,7 +519,9 @@ void Player::Impl::finish_playback() {
             io.dev->set_paused(false);
         }
         io.pend = io.pend_off = 0;
-        push_pcm_silence(200);
+        lead_left = 0;
+        // (a stop: it is what this is for, so a stop does not cut it short; a device that takes nothing ends it)
+        push_pcm_silence(200, false);
         io.eof = true;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (!io.dev->drained() && !io.dev->failed() && std::chrono::steady_clock::now() < deadline)
