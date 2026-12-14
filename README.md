@@ -171,7 +171,7 @@ dc_destroy(p);
 
 | Component | License | Distribution |
 |---|---|---|
-| [dr_libs](https://github.com/mackron/dr_libs) (dr_wav, dr_flac) | Public domain / MIT-0 | in `third_party/`; dr_flac 0.13.4 with one local fix (its seek estimate converted inf / NaN to an integer, found by fuzzing; marked "Daphne (local change)") |
+| [dr_libs](https://github.com/mackron/dr_libs) (dr_wav, dr_flac) | Public domain / MIT-0 | in `third_party/`; dr_flac 0.13.4 with one local fix (its seek estimate converted inf / NaN to an integer, found by fuzzing; marked "Daphne (local change)"; see [third_party/README.md](third_party/README.md)) |
 | [minimp3](https://github.com/lieff/minimp3) | CC0 | in `third_party/` |
 | [nlohmann/json](https://github.com/nlohmann/json) | MIT | in `third_party/` |
 | [Catch2](https://github.com/catchorg/Catch2) | BSL-1.0 | in `third_party/` (tests only) |
@@ -180,6 +180,13 @@ dc_destroy(p);
 | [GFS Didot](https://fonts.google.com/specimen/GFS+Didot) | SIL OFL 1.1 | in `src/Daphne.Extension/web/fonts/` (the wordmark) |
 
 ASIO is a trademark and software of Steinberg Media Technologies GmbH.
+
+## Contributing
+
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and send a change, and what each version number promises
+(C ABI, settings, helper protocol). [SECURITY.md](SECURITY.md) says what Daphne trusts (the settings JSON is trusted
+input) and how to report a vulnerability. Changes are listed in [CHANGELOG.md](CHANGELOG.md), and the copied-in
+libraries, with their versions and local changes, in [third_party/README.md](third_party/README.md).
 
 ## License
 
