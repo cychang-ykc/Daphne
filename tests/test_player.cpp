@@ -2146,6 +2146,35 @@ TEST_CASE("Player: a next track still opening at the boundary does not hold up t
     }
 }
 
+TEST_CASE("Player: a second start returns false and leaves the playback alone", "[player]") {
+    // #93: a Player plays once; a second start() used to replace a joinable thread (std::terminate) after it had
+    // already overwritten the settings and callbacks of the playback that runs
+    Rig r;
+    r.dev->speed = 4.0;
+    const auto a = int24_noise(44100, 2, 44100 / 2, 41);
+    r.sources["a"] = a;
+    r.sources["b"] = sine(48000, 440.0, 0.5);
+    REQUIRE(r.start("a", Settings{}));
+    std::string e;
+    bool other_cb = false;
+    PlayCallbacks cb;
+    cb.on_ended = [&] { other_cb = true; };
+    Settings s;
+    s.output.rate = "192000";
+    CHECK_FALSE(r.player->start(platform::path_from_utf8("b"), s, OutputChoice{}, cb, &e, 0.0));
+    CHECK(e.find("started already") != std::string::npos);
+    r.finish();
+    CHECK(r.ended);           // the first playback's callbacks
+    CHECK_FALSE(other_cb);
+    REQUIRE(r.dev->opens.size() == 1);
+    CHECK(r.dev->opens[0].rate == 44100);
+    const auto y = r.dev->samples32();
+    REQUIRE(y.size() >= a->x.size());
+    size_t diff = 0;
+    for (size_t i = 0; i < a->x.size(); ++i) diff += y[i] != as_int32(a->x[i]);
+    CHECK(diff == 0);   // "a" whole and unchanged
+}
+
 TEST_CASE("Player: output caps decide what a change and the dsd core do", "[player][caps]") {
     // #100: paths of OutputCaps without a test before
     SECTION("a buffer_ms change does not reopen an output whose buffer is the driver's (ASIO)") {

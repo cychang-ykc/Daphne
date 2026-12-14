@@ -1,9 +1,11 @@
 #include <catch_amalgamated.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <filesystem>
 #include <limits>
+#include <thread>
 #include <vector>
 
 #include "daphne/dsp/filter_design.h"
@@ -298,5 +300,48 @@ TEST_CASE("Filter cache: store, load, low parts, prune", "[cache]") {
     CHECK(std::find(with32.begin(), with32.end(), k32) != with32.end());
     CHECK(daphne::filter_cache_keys_in_use(st, 44100) == usual);   // a usual rate adds nothing
 
+    std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE("Filter cache: prunes run one at a time and a cancelled one removes nothing", "[cache]") {
+    // #92: the player starts a trim after every settings change; two prunes listing the folder together each count
+    // what the other removes and remove more than the limit asks
+    const auto dir = test::temp_path("daphne_cache_prune_test");
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    test::EnvRestore keep("DAPHNE_FILTER_CACHE");
+    test::set_env("DAPHNE_FILTER_CACHE", &dir);
+    const std::vector<double> h(128, 0.5);   // 1 KiB each
+    auto fill = [&] {
+        for (int i = 0; i < 40; ++i) daphne::store_cached_filter("prune_test_" + std::to_string(i), h);
+    };
+    auto count = [&] {
+        size_t n = 0;
+        for (const auto& e : std::filesystem::directory_iterator(dir, ec)) n += e.path().extension() == ".flt";
+        return n;
+    };
+    fill();
+    REQUIRE(count() == 40);
+    const uint64_t one = std::filesystem::file_size(*std::filesystem::directory_iterator(dir, ec), ec);
+    REQUIRE(one > 0);
+
+    std::atomic<bool> cancelled{true};
+    const auto r0 = daphne::prune_filter_cache(0, {}, &cancelled);
+    CHECK(r0.removed_files == 0);
+    CHECK(count() == 40);
+
+    // one prune alone: what is left under the limit (the files differ by a few bytes: their keys)
+    fill();
+    daphne::prune_filter_cache(20 * one, {});
+    const size_t alone = count();
+    CHECK(alone >= 18);
+    CHECK(alone <= 20);
+    for (int round = 0; round < 5; ++round) {
+        fill();
+        std::vector<std::thread> ts;
+        for (int t = 0; t < 8; ++t) ts.emplace_back([&] { daphne::prune_filter_cache(20 * one, {}); });
+        for (auto& t : ts) t.join();
+        CHECK(count() == alone);   // eight at once leave what one leaves, not fewer
+    }
     std::filesystem::remove_all(dir, ec);
 }

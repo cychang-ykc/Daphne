@@ -76,7 +76,7 @@ void Player::Impl::kick_cache_trim() {
     // the track playing keeps its filter too when its rate is not one of the usual ones (22.05, 32 kHz ...)
     j.th = std::thread([cfg = s, rate = rep.source.rate, flag] {
         platform::set_thread_priority(platform::Priority::Background);
-        if (!*flag) trim_filter_cache(cfg, rate);
+        if (!*flag) trim_filter_cache(cfg, rate, flag.get());   // a newer trim cancels this one (#92)
     });
     pre_jobs.push_back(std::move(j));
 }

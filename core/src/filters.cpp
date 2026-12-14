@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <mutex>
 #include <sstream>
 
 #include "daphne/dsp/filter_design.h"
@@ -182,8 +183,14 @@ std::vector<std::string> filter_cache_keys_in_use(const Settings& s, int source_
     return keys;
 }
 
-CachePruneResult prune_filter_cache(uint64_t limit_bytes, const std::vector<std::string>& keep) {
+CachePruneResult prune_filter_cache(uint64_t limit_bytes, const std::vector<std::string>& keep, const std::atomic<bool>* cancel) {
+    // one at a time: two prunes listing the folder together both count the files the other removes, and remove more
+    // than the limit asks (#92); a newer trim (the player's, after a settings change) cancels the older one, which then
+    // stops between files or, still waiting here, does nothing, so the latest keep list is the one that prunes
+    static std::mutex one;
+    std::lock_guard<std::mutex> l(one);
     CachePruneResult r;
+    if (cancel && *cancel) return r;
     const std::filesystem::path dir = filter_cache_dir();
     if (dir.empty()) return r;
     std::vector<std::filesystem::path> kept;
@@ -205,7 +212,7 @@ CachePruneResult prune_filter_cache(uint64_t limit_bytes, const std::vector<std:
     }
     std::sort(files.begin(), files.end(), [](const Entry& a, const Entry& b) { return a.used < b.used; });
     for (const auto& f : files) {
-        if (r.bytes <= limit_bytes) break;
+        if (r.bytes <= limit_bytes || (cancel && *cancel)) break;
         if (!std::filesystem::remove(f.path, ec) || ec) continue;   // in use (being read): keep it
         r.files--, r.bytes -= f.size;
         r.removed_files++, r.removed_bytes += f.size;
@@ -213,9 +220,9 @@ CachePruneResult prune_filter_cache(uint64_t limit_bytes, const std::vector<std:
     return r;
 }
 
-void trim_filter_cache(const Settings& s, int source_rate) {
+void trim_filter_cache(const Settings& s, int source_rate, const std::atomic<bool>* cancel) {
     if (s.design.cache_limit_mb > 0)
-        prune_filter_cache(static_cast<uint64_t>(s.design.cache_limit_mb) << 20, filter_cache_keys_in_use(s, source_rate));
+        prune_filter_cache(static_cast<uint64_t>(s.design.cache_limit_mb) << 20, filter_cache_keys_in_use(s, source_rate), cancel);
 }
 
 }  // namespace daphne

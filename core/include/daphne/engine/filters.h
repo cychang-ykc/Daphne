@@ -11,6 +11,7 @@
 // current settings use (filter_cache_keys_in_use). The player runs trim_filter_cache after playback
 // starts and after a settings change.
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -55,10 +56,12 @@ struct CachePruneResult {
     uint64_t removed_files = 0, removed_bytes = 0;
 };
 // Deletes the least recently used cache files until the cache is at most limit_bytes (0 = delete
-// all it may), keeping the files of `keep` (cache keys) whatever their size.
-CachePruneResult prune_filter_cache(uint64_t limit_bytes, const std::vector<std::string>& keep);
+// all it may), keeping the files of `keep` (cache keys) whatever their size. One prune runs at a time (a process-wide
+// lock); `cancel` set stops it between files, and a prune that was cancelled while it waited for the lock does nothing.
+CachePruneResult prune_filter_cache(uint64_t limit_bytes, const std::vector<std::string>& keep,
+                                    const std::atomic<bool>* cancel = nullptr);
 // prune_filter_cache with design.cache_limit_mb, keeping the settings' filters for the usual rates and source_rate
 // (nothing when the limit is 0).
-void trim_filter_cache(const Settings& s, int source_rate = 0);
+void trim_filter_cache(const Settings& s, int source_rate = 0, const std::atomic<bool>* cancel = nullptr);
 
 }  // namespace daphne
