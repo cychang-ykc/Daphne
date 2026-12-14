@@ -159,7 +159,25 @@ void Player::Impl::undo_cross() {
 bool Player::Impl::try_gapless() {
     const auto [np, nh] = queue.get();
     if (np.empty() || is_dsd_path(np) != (dsdf != nullptr)) return false;
-    const std::shared_ptr<Prep> p = queue.take(np, cancel);   // opened ahead (kick_prepare)
+    // opened ahead (kick_prepare). The wait for an open still running holds the processing thread: it stops for a stop,
+    // a seek or a settings change (they are served at once; this track ends, or the seek goes back into it), and,
+    // while the device plays, before the ring runs dry (the track ends cleanly instead of an underrun)
+    const auto give_up = [&] {
+        if (cancel) return true;
+        {
+            std::lock_guard<std::mutex> l(m);
+            if (seek_req || pending) return true;
+        }
+        if (refilling || !io.dev || !io.ring || io.dev->paused()) return false;   // (nothing drains the ring then)
+        const int rate = std::max(1, io.dev->format().rate);
+        const int64_t low = std::max<int64_t>(rate / 20, io.dev->buffer_frames());   // 50 ms, at least a device buffer
+        return io.queued_frames() < low;
+    };
+    const std::shared_ptr<Prep> p = queue.take(np, give_up);
+    if (!p && queue.preparing(np)) {   // never opened here as well: that open would hold the thread the same way
+        event("the next track is still opening: this one ends here, not gapless");
+        return false;
+    }
     std::string e;
     // a next track that cannot be opened (a damaged file, also one that throws) is not gapless: this one ends and the
     // host goes on; why goes to the log

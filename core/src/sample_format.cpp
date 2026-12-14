@@ -23,6 +23,7 @@ const char* sample_type_name(SampleType t) {
 std::string describe(const DeviceFormat& f) {
     std::string t = sample_type_name(f.type);
     if (f.type == SampleType::Int32Low) t = "int" + std::to_string(f.valid_bits) + "-in-32 (low)";
+    if (f.type == SampleType::Int24In32 && f.valid_bits > 0 && f.valid_bits < 24) t = "int" + std::to_string(f.valid_bits) + "-in-32";
     if (f.big_endian) t += " big-endian";
     return std::to_string(f.rate) + " Hz, " + std::to_string(f.channels) + " ch, " + t;
 }

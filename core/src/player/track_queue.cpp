@@ -113,13 +113,14 @@ void TrackQueue::drop() {
     prep_.reset();
 }
 
-std::shared_ptr<Prep> TrackQueue::take(const std::filesystem::path& np, const std::atomic<bool>& cancel) {
-    // opened ahead (kick): wait for the open if it is still running
+std::shared_ptr<Prep> TrackQueue::take(const std::filesystem::path& np, const std::function<bool()>& give_up) {
+    // opened ahead (kick): wait for the open if it is still running, up to 3 s and only while nothing else needs the
+    // processing thread (give_up: a stop, seek or settings change came, or the ring is about to run dry)
     std::shared_ptr<Prep> p = prep_ && prep_->path == np ? prep_ : nullptr;
     if (p) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-        while (!p->opened && !cancel && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        if (!p->opened) p.reset();
+        while (!p->opened && !give_up() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        if (!p->opened) return nullptr;   // still opening: kept (preparing(np)), the boundary is not gapless
     }
     drop();   // consumed (or stale): a new next track starts a new one
     return p;

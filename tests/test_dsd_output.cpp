@@ -115,3 +115,15 @@ TEST_CASE("Native DSD: bytes as they are, bit-reversed for LSB-first devices", "
     CHECK(six.init_direct(2822400, device(SampleType::Dsd8Msb, 2822400, 6, 8, 8), DsdTransport::Native, nullptr));
     CHECK(six.describe().find("DSD64") == 0);
 }
+
+TEST_CASE("DoP: a 16-bit DAC behind an int24-in-32 stream cannot carry it", "[dsd_output]") {
+    // Core Audio exclusive on a DAC with no format of 24 bits or more: valid_bits 16 (#87)
+    CHECK(daphne::dop_capable(device(SampleType::Int24In32, 176400, 2, 32, 24)));
+    CHECK(daphne::dop_capable(device(SampleType::Int24In32, 176400, 2, 32, 0)));
+    CHECK_FALSE(daphne::dop_capable(device(SampleType::Int24In32, 176400, 2, 32, 16)));
+    CHECK_FALSE(daphne::dop_capable(device(SampleType::Int32, 176400, 2, 32, 16)));
+    DsdEncoder e;
+    std::string err;
+    CHECK_FALSE(e.init(44100, 64, 5, device(SampleType::Int24In32, 176400, 2, 32, 16), DsdTransport::Dop, &err));
+    CHECK(daphne::describe(device(SampleType::Int24In32, 44100, 2, 32, 16)) == "44100 Hz, 2 ch, int16-in-32");
+}

@@ -61,9 +61,11 @@ public:
     void kick(const std::function<Context()>& make, const std::function<void(const std::string&)>& note = {});
     static constexpr size_t kMaxPreps = 2;
     void drop();
-    // The preparation for np, once it has opened the track (waiting up to 3 s), or null; the preparation is
-    // consumed either way.
-    std::shared_ptr<Prep> take(const std::filesystem::path& np, const std::atomic<bool>& cancel);
+    // The preparation for np once it has opened the track, waiting up to 3 s while give_up() is false; it is then
+    // consumed. Null when there is none (consumed too: a stale one), or when it is still opening (kept: preparing()).
+    std::shared_ptr<Prep> take(const std::filesystem::path& np, const std::function<bool()>& give_up);
+    // a preparation of np is running (take() gave up waiting for it)
+    bool preparing(const std::filesystem::path& np) const { return prep_ && prep_->path == np; }
     // At the end: stops and joins every preparation thread.
     void join_all();
 

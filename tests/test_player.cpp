@@ -1779,6 +1779,55 @@ TEST_CASE("Player: a reopen while paused keeps the position", "[player]") {
     CHECK(r.dev->opens.size() == 2);
 }
 
+TEST_CASE("Player: a DAC that takes 16 bits behind a 24-bit stream gets 16-bit samples", "[player][bits]") {
+    // Core Audio exclusive on a 16-bit-only DAC: an int24-in-32 stream with valid_bits 16 (#87)
+    Rig r;
+    r.dev->type = SampleType::Int24In32, r.dev->container_bits = 32, r.dev->valid_bits = 16;
+    SECTION("a 24-bit source is dithered to 16 bits and says why it is not bit-perfect") {
+        r.sources["a"] = int24_noise(44100, 2, 44100 / 5, 11);
+        REQUIRE(r.start("a", Settings{}));
+        const auto rep = r.finish();
+        CHECK(r.ended);
+        CHECK_FALSE(rep.bit_perfect);
+        CHECK(rep.not_bit_perfect_reason == "device resolution 16-bit < source 24-bit");
+        const auto x = r.dev->samples32();
+        REQUIRE(x.size() >= 2u * 44100 / 5);
+        size_t off = 0, nonzero = 0;
+        for (int32_t v : x) off += (v & 0xFFFF) != 0, nonzero += v != 0;
+        CHECK(off == 0);   // on the 16-bit grid: the DAC's conversion loses nothing
+        CHECK(nonzero > x.size() / 2);
+    }
+    SECTION("a 16-bit source plays bit-perfect") {
+        auto s = int24_noise(44100, 2, 44100 / 5, 12);
+        s->info.bits = 16;
+        for (auto& v : s->x) v = std::floor(v * 32768.0) / 32768.0;
+        r.sources["a"] = s;
+        REQUIRE(r.start("a", Settings{}));
+        const auto rep = r.finish();
+        CHECK(r.ended);
+        CHECK(rep.bit_perfect);
+        const auto x = r.dev->samples32();
+        REQUIRE(x.size() >= s->x.size());
+        bool same = true;
+        for (size_t i = 0; i < s->x.size(); ++i) same &= x[i] == static_cast<int32_t>(std::lrint(s->x[i] * 32768.0)) * 65536;
+        CHECK(same);
+    }
+    SECTION("the dsd core falls back to PCM: DoP does not fit in 16 bits") {
+        r.sources["a"] = sine(44100, 1000.0, 0.2);
+        Settings s;
+        s.core = CoreMode::Dsd;
+        s.modulator.osr = 64;
+        REQUIRE(r.start("a", s));
+        r.finish();
+        CHECK(r.ended);
+        CHECK(r.saw("DoP needs a 24- or 32-bit integer device format"));
+        CHECK(r.saw("int16-in-32"));
+        REQUIRE_FALSE(r.dev->opens.empty());
+        CHECK_FALSE(r.dev->opens.back().dsd);
+        CHECK(r.dev->opens.back().rate == 88200);
+    }
+}
+
 #ifdef _WIN32
 // A DSF whose path is past MAX_PATH (260 characters) opens (the DSD file reader) and plays through the player. MIKU
 // does not declare longPathAware, so without \\?\ the file was refused: "load failed (-3): cannot open the file" (an
@@ -2030,4 +2079,69 @@ TEST_CASE("Player: next tracks whose files never open do not pile up preparation
     CHECK(inside.load() == 0);
     CHECK(stop_time(r, 5.0) < 2.0);
     r.finish();
+}
+
+TEST_CASE("Player: a next track still opening at the boundary does not hold up the processing", "[player][gapless]") {
+    // #98: the boundary waits for the next track's open on the processing thread; a slow disk held a seek, a settings
+    // change and the ring up to 3 s. Now the wait ends before the ring runs dry (this track ends cleanly, not
+    // gapless) and at once for a seek (served at once; the next track is still prepared for the next boundary).
+    const auto a = int24_noise(44100, 2, 44100 / 2, 31), b = int24_noise(44100, 2, 44100 / 4, 32);
+    std::atomic<bool> a_read{false};
+    std::mutex m;
+    std::condition_variable cv;
+    bool release = false;
+    Rig r;
+    PlayerDeps d = r.deps();
+    d.open_decoder = [&, inner = d.open_decoder](const std::filesystem::path& p, std::string* e) -> std::unique_ptr<Decoder> {
+        const auto name = platform::path_to_utf8(p);
+        if (name == "a") return std::make_unique<EndFlagDecoder>(a, &a_read);
+        if (name == "slow") {
+            std::unique_lock<std::mutex> l(m);
+            cv.wait(l, [&] { return release; });
+            return std::make_unique<test::MemoryDecoder>(b);
+        }
+        return inner(p, e);
+    };
+    auto start = [&](double speed) {
+        r.dev->speed = speed;
+        r.player = std::make_unique<Player>(d);
+        std::string e;
+        REQUIRE(r.player->start(platform::path_from_utf8("a"), Settings{}, OutputChoice{}, r.callbacks(), &e, 0.0));
+        r.player->set_next(platform::path_from_utf8("slow"));
+        const auto t0 = std::chrono::steady_clock::now();
+        while (!a_read && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10)) sleep_s(0.001);
+        REQUIRE(a_read);
+    };
+    auto let_go = [&] {
+        {
+            std::lock_guard<std::mutex> l(m);
+            release = true;
+        }
+        cv.notify_all();
+    };
+    SECTION("the track ends before the ring runs dry") {
+        start(1.0);
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(saw_within(r, "the next track is still opening", 1.0));
+        while (!r.ended && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5)) sleep_s(0.005);
+        const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(r.ended);
+        CHECK(took < 1.5);   // (before: 3 s, the ring dry most of it)
+        CHECK(r.tracks == 0);
+        let_go();
+        r.finish();
+    }
+    SECTION("a seek is served at once and the next boundary is gapless") {
+        start(0.25);   // the ring (150 ms of audio) lasts 0.6 s
+        const auto t0 = std::chrono::steady_clock::now();
+        r.player->seek(0.1);
+        CHECK(saw_within(r, "seek to 0.1", 1.0));
+        const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(took < 0.3);   // (before: the 3 s wait)
+        CHECK_FALSE(r.ended);
+        let_go();
+        r.finish();
+        CHECK(r.ended);
+        CHECK(r.tracks == 1);   // the open finished meanwhile: the boundary after the seek used it
+    }
 }
