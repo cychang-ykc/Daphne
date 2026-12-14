@@ -36,7 +36,11 @@ struct dc_player {
     bool stop_requested = false;                // dc_stop came during this dc_load (also before `starting` was set)
     std::atomic<bool> loading{false};    // dc_load is running (dc_state: "loading" while no player is published)
     std::mutex m;                        // events, report, state
-    std::deque<std::string> events;
+    struct Event {
+        std::string json;
+        bool info = false;   // an "info" event: dropped first when the queue is full (push_event)
+    };
+    std::deque<Event> events;
     daphne::PlayReport report;
     std::string error;
     int track = 0;
@@ -80,10 +84,19 @@ json report_json(const daphne::PlayReport& r) {
             {"underruns", r.underruns}, {"clipped", r.clipped}, {"realtime", r.realtime_factor}};
 }
 
+// A host that does not poll for a while (busy, suspended) must not miss the end or a failure: over 256 events, the
+// oldest "info" goes (log lines). The others (started, track, changed, ended, failed) are dropped only past 4096, oldest
+// first, which a host polling at all never reaches (they come once per track or settings change).
+constexpr size_t kEventsKept = 256, kEventsMost = 4096;
+
 void push_event(dc_player* p, json e) {
+    const bool info = e.value("type", "") == "info";
     std::lock_guard<std::mutex> l(p->m);
-    p->events.push_back(e.dump());
-    if (p->events.size() > 256) p->events.pop_front();
+    p->events.push_back({e.dump(), info});
+    if (p->events.size() <= kEventsKept) return;
+    const auto oldest_info = std::find_if(p->events.begin(), p->events.end(), [](const dc_player::Event& x) { return x.info; });
+    if (oldest_info != p->events.end()) p->events.erase(oldest_info);
+    else if (p->events.size() > kEventsMost) p->events.pop_front();
 }
 
 // the player now (a copy: it stays valid while the caller uses it, whatever load / stop do meanwhile)
@@ -296,7 +309,9 @@ int load(dc_player* p, const std::filesystem::path& path, const char* settings_j
                 // started (both hosts update their signal path on "started")
                 const std::string started_event = json{{"type", "started"}}.dump();
                 std::lock_guard<std::mutex> g(p->m);
-                p->events.erase(std::remove(p->events.begin(), p->events.end(), started_event), p->events.end());
+                p->events.erase(std::remove_if(p->events.begin(), p->events.end(),
+                                               [&](const dc_player::Event& x) { return x.json == started_event; }),
+                                p->events.end());
                 p->report = {};
             }
             put(err, err_len, "cancelled (dc_stop or dc_cancel)");
@@ -433,8 +448,7 @@ DC_API int dc_poll_event(dc_player* p, char* out, int len) {
     if (!p) return DC_ERR_ARG;
     std::unique_lock<std::mutex> l(p->m);
     if (p->events.empty()) return 0;
-    const std::string& e = p->events.front();
-    const int r = put_json(out, len, e);
+    const int r = put_json(out, len, p->events.front().json);
     if (r >= 0) p->events.pop_front();
     return r;
 }
@@ -516,6 +530,10 @@ DC_API int dc_release_device(void) {
 DC_API int dc_device_kept(void) { return daphne::output_device_kept() ? 1 : 0; }
 
 // tests only (internal.h): the devices and decoders the next players are built with
+DC_API void dc_internal_push_event(dc_player* p, const char* event_json) {
+    if (p && event_json) push_event(p, json::parse(event_json));
+}
+
 DC_API void dc_internal_player_deps(const daphne::PlayerDeps* deps) {
     std::lock_guard<std::mutex> g(g_deps_m);
     g_deps = deps ? *deps : daphne::PlayerDeps{};

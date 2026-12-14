@@ -6,3 +6,6 @@
 #include "daphne/engine/player.h"
 
 extern "C" DC_API void dc_internal_player_deps(const daphne::PlayerDeps* deps);
+
+// Tests only: queues an event (JSON text) as the player's callbacks do, so the queue's limits can be tested.
+extern "C" DC_API void dc_internal_push_event(dc_player* p, const char* event_json);

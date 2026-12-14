@@ -374,3 +374,36 @@ TEST_CASE("C API: dc_filter_cache_dir_utf8 returns the folder in UTF-8", "[capi]
     test::set_env("DAPHNE_FILTER_CACHE", &off);
     CHECK(dc_filter_cache_dir_utf8(out, sizeof out) == 0);   // the cache is disabled
 }
+
+TEST_CASE("C API: a host that does not poll for a while still gets the control events (started track changed ended failed)", "[capi]") {
+    // the queue keeps 256 events; over that, log lines ("info") go first, not what the host acts on (#94)
+    dc_player* pl = dc_create();
+    REQUIRE(pl);
+    dc_internal_push_event(pl, R"({"type":"started"})");
+    for (int i = 0; i < 300; ++i) dc_internal_push_event(pl, (R"({"type":"info","text":"line )" + std::to_string(i) + R"("})").c_str());
+    dc_internal_push_event(pl, R"({"type":"track"})");
+    for (int i = 300; i < 600; ++i) dc_internal_push_event(pl, (R"({"type":"info","text":"line )" + std::to_string(i) + R"("})").c_str());
+    dc_internal_push_event(pl, R"({"type":"failed","error":"x"})");
+    dc_internal_push_event(pl, R"({"type":"ended"})");
+    std::vector<std::string> ev;
+    std::vector<char> b(1 << 12);
+    for (int n; (n = dc_poll_event(pl, b.data(), static_cast<int>(b.size()))) > 0;) ev.emplace_back(b.data(), static_cast<size_t>(n));
+    CHECK(ev.size() == 256);
+    std::vector<std::string> control;
+    int infos = 0;
+    for (const auto& e : ev) {
+        if (e.find(R"("type":"info")") != std::string::npos) ++infos;
+        else control.push_back(e.substr(e.find(R"("type":")") + 8));
+    }
+    CHECK(control == std::vector<std::string>{R"(started"})", R"(track"})", R"(failed"})", R"(ended"})"});   // all, in order
+    CHECK(infos == 252);
+    // the newest log lines are kept: the last one queued is there, the first ones went
+    CHECK(std::any_of(ev.begin(), ev.end(), [](const std::string& e) { return e.find("line 599") != std::string::npos; }));
+    CHECK(std::none_of(ev.begin(), ev.end(), [](const std::string& e) { return e.find("line 0\"") != std::string::npos; }));
+    // past 4096 events with no log line left, the oldest goes
+    for (int i = 0; i < 5000; ++i) dc_internal_push_event(pl, R"({"type":"changed"})");
+    int n_ev = 0;
+    while (dc_poll_event(pl, b.data(), static_cast<int>(b.size())) > 0) ++n_ev;
+    CHECK(n_ev == 4096);
+    dc_destroy(pl);
+}
