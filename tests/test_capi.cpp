@@ -407,3 +407,37 @@ TEST_CASE("C API: a host that does not poll for a while still gets the control e
     CHECK(n_ev == 4096);
     dc_destroy(pl);
 }
+
+TEST_CASE("C API: dc_state has a seq that moves with every start track end and failure", "[capi]") {
+    // #98: one dc_state is one moment (read again when a callback changed it meanwhile); seq tells the host that the
+    // track, report or end it saw last has changed
+    auto seq_of = [](dc_player* pl) -> long long {
+        std::vector<char> b(1 << 16);
+        const int n = dc_state(pl, b.data(), static_cast<int>(b.size()));
+        if (n <= 0) return -1;
+        const std::string j(b.data(), static_cast<size_t>(n));
+        const auto k = j.find("\"seq\":");
+        return k == std::string::npos ? -1 : std::stoll(j.substr(k + 6));
+    };
+    SlowRig rig;
+    rig.dev->speed = 0;   // as fast as the player fills
+    const auto deps = rig.deps(0.0);
+    dc_internal_player_deps(&deps);
+    dc_player* pl = dc_create();
+    REQUIRE(pl);
+    const long long s0 = seq_of(pl);
+    CHECK(s0 >= 0);
+    char err[256] = {};
+    REQUIRE(dc_load_utf8(pl, "a.test", R"({"output": {"rate": "native"}})", 0.0, 1, err, sizeof err) == DC_OK);
+    const long long s1 = seq_of(pl);
+    CHECK(s1 > s0);   // the load (reset) and the start
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (state_of(pl) != "ended" && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    REQUIRE(state_of(pl) == "ended");
+    const auto until2 = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (seq_of(pl) == s1 && std::chrono::steady_clock::now() < until2) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(seq_of(pl) > s1);   // the end
+    dc_stop(pl);
+    dc_destroy(pl);
+    dc_internal_player_deps(nullptr);
+}

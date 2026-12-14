@@ -115,6 +115,7 @@ struct Player::Impl {
     bool was_paused = false;           // the last pause request seen (service_transport: a live source resumed)
     std::atomic<double> meter_l{0.0}, meter_r{0.0};
     bool end_queued = false;           // the stream end (DSD silence) is queued
+    bool refilling = false;            // do_seek fills the ring before the device plays it again (try_gapless)
     int64_t lead_left = 0;             // device frames of the lead-in not queued yet (queue_lead_in)
     // What the position does not count (heard_out / heard_input): the silence queued after the last music (queue_end;
     // device frames), and the start of the device session (the DSD silence queued before the music plays there)

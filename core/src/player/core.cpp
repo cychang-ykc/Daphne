@@ -184,6 +184,7 @@ bool Player::Impl::do_seek(double sec) {
     io.eof = false;
     end_queued = false;
     io.dev->rearm();
+    refilling = true;
     while (!cancel && io.room() >= io.chunk_bytes()) {   // refill
         if (!(dsdf ? produce_dsd() : produce())) {
             if (!try_gapless()) {
@@ -194,6 +195,7 @@ bool Player::Impl::do_seek(double sec) {
         }
         io.push();
     }
+    refilling = false;
     io.push();
     io.dev->set_paused(want_pause.load());
     pos = heard_position();
