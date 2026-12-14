@@ -49,13 +49,14 @@
 // every device open takes (a driver that hangs a while); any path plays 3 s of a 1 kHz sine at 44.1 kHz.
 #include <cstdlib>
 
+#include "daphne/platform/platform.h"
 #include "fake_output.h"
 #include "internal.h"
 
 namespace {
 void use_fake_output() {
-    const char* v = std::getenv("DAPHNE_HELPER_TEST_OPEN_S");
-    const double open_s = v ? std::atof(v) : 0.0;
+    const auto v = daphne::platform::get_env("DAPHNE_HELPER_TEST_OPEN_S");   // (std::getenv: MSVC C4996)
+    const double open_s = v ? std::atof(v->c_str()) : 0.0;
     static const auto dev = std::make_shared<test::FakeDevice>();
     dev->speed = 1.0;
     static const auto music = [] {
