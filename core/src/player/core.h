@@ -115,6 +115,7 @@ struct Player::Impl {
     bool was_paused = false;           // the last pause request seen (service_transport: a live source resumed)
     std::atomic<double> meter_l{0.0}, meter_r{0.0};
     bool end_queued = false;           // the stream end (DSD silence) is queued
+    int64_t lead_left = 0;             // device frames of the lead-in not queued yet (queue_lead_in)
     // What the position does not count (heard_out / heard_input): the silence queued after the last music (queue_end;
     // device frames), and the start of the device session (the DSD silence queued before the music plays there)
     int64_t end_pad = 0;
@@ -253,11 +254,20 @@ struct Player::Impl {
     // DSD direct: only the output can change (no processing applies to DSD sent directly).
     // reset: a driver reset reopens the device as it is (nothing more is queued for it).
     bool handle_dsd(const Settings& ns, const OutputChoice& no, bool reset = false);
-    // DSD only: queue about `ms` of DSD silence (keeps the DoP marker sequence going).
-    void push_dsd_idle(int ms);
-    // DoP only: about `ms` of plain PCM zeros (no DoP markers) so the DAC leaves its DoP-detected DSD
-    // mode before the stream stops; otherwise some DACs beep on one channel when native DSD follows.
-    void push_pcm_silence(int ms);
+    // The pending chunk into the ring while the device plays: waits for room, but gives up (drops the rest of the
+    // chunk, false) when the device failed, takes nothing for 2 s, or, with stop_on_cancel, the player is stopped.
+    bool push_wait(bool stop_on_cancel);
+    // DSD only, the device playing: about `ms` of DSD silence (keeps the DoP marker sequence going). false: given up.
+    bool push_dsd_idle(int ms, bool stop_on_cancel = true);
+    // DoP only, the device playing: about `ms` of plain PCM zeros (no DoP markers) so the DAC leaves its DoP-detected
+    // DSD mode before the stream stops; otherwise some DACs beep on one channel when native DSD follows. false: given up.
+    bool push_pcm_silence(int ms, bool stop_on_cancel = true);
+    // DSD only, before the device starts: the lead-in (output.dsd_lead_in_ms of DSD silence) is queued as the first
+    // thing produce() / produce_dsd() give, a piece at a time, so a lead-in longer than the ring is not pushed into a
+    // ring nobody reads yet: the prefill takes what fits, the rest follows once the device plays.
+    void queue_lead_in(int ms);
+    // the next piece of the lead-in as the pending chunk; false when none is left
+    bool lead_piece();
     // The end of the stream: DSD silence, then (DoP) PCM silence so the DAC leaves DSD mode;
     // queued without blocking, the loop pushes it.
     void queue_end();

@@ -1809,3 +1809,177 @@ TEST_CASE("a DSF whose path is past MAX_PATH opens and plays", "[player][dsd][wi
     std::filesystem::remove_all(win_prefixed(top), ec);
 }
 #endif
+
+namespace {
+
+// start() on a thread: whether it returned within `limit` (a start that never returns ends the run here: the player
+// cannot be stopped then, so the test cannot go on)
+bool start_within(Rig& r, const std::string& path, const Settings& s, double limit) {
+    std::atomic<int> st{-1};
+    std::thread t([&] { st = r.start(path, s) ? 1 : 0; });
+    const auto t0 = std::chrono::steady_clock::now();
+    while (st < 0 && std::chrono::steady_clock::now() - t0 < std::chrono::duration<double>(limit)) sleep_s(0.005);
+    if (st < 0) {
+        r.player->stop();
+        sleep_s(1.0);
+        if (st < 0) {
+            std::fprintf(stderr, "start() did not return within %.0f s, nor after stop(): giving up the run\n", limit + 1);
+            std::fflush(stderr);
+            std::_Exit(1);
+        }
+    }
+    t.join();
+    return st == 1;
+}
+
+// waits up to `limit` for an event that holds `part`
+bool saw_within(Rig& r, const std::string& part, double limit) {
+    const auto t0 = std::chrono::steady_clock::now();
+    while (!r.saw(part) && std::chrono::steady_clock::now() - t0 < std::chrono::duration<double>(limit)) sleep_s(0.01);
+    return r.saw(part);
+}
+
+// stops the player; how long until its processing ended (the device is let go after `limit`, so the run goes on)
+double stop_time(Rig& r, double limit) {
+    const auto t0 = std::chrono::steady_clock::now();
+    r.player->stop();
+    while (!r.player->finished() && std::chrono::steady_clock::now() - t0 < std::chrono::duration<double>(limit)) sleep_s(0.005);
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    r.dev->stall = false;
+    r.finish();
+    return took;
+}
+
+}  // namespace
+
+TEST_CASE("Player: a DSD lead-in longer than the ring is played whole before the music", "[player][dsd]") {
+    // output.dsd_lead_in_ms goes up to 2 s; the ring holds about 0.5 - 1 s and nobody reads it before the device starts.
+    // The lead-in used to be pushed whole before the start: the start never returned, a stop did nothing (#89)
+    const int64_t bytes = 2822400 / 8 / 4;   // 0.25 s per channel
+    SECTION("DoP") {
+        Rig r;
+        const auto path = write_dsf("daphne_leadin_dop.dsf", bytes);
+        Settings s;
+        s.output.dsd_lead_in_ms = 2000;
+        REQUIRE(start_within(r, platform::path_to_utf8(path), s, 10.0));
+        const auto rep = r.finish();
+        CHECK(r.ended);
+        REQUIRE(rep.device.rate == 176400);
+        const auto b = r.dev->take();
+        const auto m = dop_markers(b, 2);
+        size_t first = m.size(), music = 0, bad = 0;
+        for (size_t i = 0; i < m.size(); ++i) {
+            if (m[i] != 0x05 && m[i] != 0xFA) break;
+            if (i && m[i] == m[i - 1]) ++bad;
+            if (b[i * 8 + 2] != 0x69 || b[i * 8 + 1] != 0x69) {
+                first = std::min(first, i);
+                ++music;
+            }
+        }
+        CHECK(bad == 0);
+        CHECK(first == 176400 * 2);   // 2 s of DoP frames, then the music
+        CHECK(music == static_cast<size_t>(bytes / 2));
+        r.player.reset();
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+    SECTION("native DSD") {
+        Rig r;
+        r.caps.native_dsd = true;
+        const auto path = write_dsf("daphne_leadin_native.dsf", bytes);
+        Settings s;
+        s.output.dsd_lead_in_ms = 2000;
+        REQUIRE(start_within(r, platform::path_to_utf8(path), s, 10.0));
+        r.finish();
+        CHECK(r.ended);
+        const auto b = r.dev->take();
+        size_t first = b.size(), music = 0;
+        for (size_t i = 0; i < b.size(); ++i)
+            if (b[i] != 0x69) {
+                first = std::min(first, i);
+                ++music;
+            }
+        CHECK(first == static_cast<size_t>(2822400 / 8 * 2 * 2));   // 2 s of DSD64 bytes, both channels
+        CHECK(music == static_cast<size_t>(bytes * 2));
+        r.player.reset();
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+    SECTION("the dsd core") {
+        Rig r;
+        r.sources["sine"] = sine(44100, 1000.0, 0.25);
+        Settings s;
+        s.core = CoreMode::Dsd;
+        s.modulator.osr = 64;
+        s.filter.taps = 256;
+        s.output.dsd_lead_in_ms = 2000;
+        REQUIRE(start_within(r, "sine", s, 10.0));
+        r.finish();
+        CHECK(r.ended);
+        const auto b = r.dev->take();
+        // (the marker sequence is not checked here: on a slow sanitizer build the modulator underruns, and the DoP
+        // silence the device fills a gap with can repeat a marker; "the dsd core sends PCM as DoP" checks it)
+        const auto m = dop_markers(b, 2);
+        size_t idle = 0;
+        for (size_t i = 0; i < m.size() && (m[i] == 0x05 || m[i] == 0xFA) && idle == i; ++i)
+            if (b[i * 8 + 2] == 0x69 && b[i * 8 + 1] == 0x69) ++idle;
+        CHECK(idle >= static_cast<size_t>(176400 * 2));
+    }
+}
+
+TEST_CASE("Player: a stop is not held up by a device that takes nothing", "[player]") {
+    // a device that stops taking data without failing (a hung driver): what waits for room in its ring gives up after
+    // 2 s instead of waiting for ever (#89)
+    SECTION("a settings change drains the ring first") {   // then a stop at once
+        Rig r;
+        r.dev->speed = 1.0;
+        r.sources["sine"] = sine(44100, 1000.0, 8.0);
+        Settings s;
+        REQUIRE(r.start("sine", s));
+        sleep_s(0.3);
+        r.dev->stall = true;
+        sleep_s(0.1);
+        s.output.rate = "2x";   // reopens the device after the ring has played out
+        r.player->apply(s, OutputChoice{});
+        CHECK(saw_within(r, "the device took nothing for 2 s", 6.0));   // the drain is given up
+        const double took = stop_time(r, 8.0);
+        INFO("the stop took " << took << " s");
+        CHECK(took < 5.0);
+    }
+    SECTION("a stop while a settings change waits for the ring") {
+        Rig r;
+        r.dev->speed = 1.0;
+        r.sources["sine"] = sine(44100, 1000.0, 8.0);
+        Settings s;
+        REQUIRE(r.start("sine", s));
+        sleep_s(0.3);
+        r.dev->stall = true;
+        sleep_s(0.1);
+        s.output.rate = "2x";
+        r.player->apply(s, OutputChoice{});
+        sleep_s(0.5);   // the processing thread waits for room in the ring now
+        const double took = stop_time(r, 8.0);
+        INFO("the stop took " << took << " s");
+        CHECK(took < 1.0);
+    }
+    SECTION("a DSD file whose output changes") {
+        Rig r;
+        r.dev->speed = 1.0;
+        const auto path = write_dsf("daphne_stall.dsf", 2822400 / 8 * 4);   // 4 s
+        Settings s;
+        s.output.dsd_lead_in_ms = 20;
+        REQUIRE(r.start(platform::path_to_utf8(path), s));
+        sleep_s(0.3);
+        r.dev->stall = true;
+        sleep_s(0.1);
+        s.output.buffer_ms = 50;   // reopens the device after DSD and PCM silence
+        r.player->apply(s, OutputChoice{});
+        CHECK(saw_within(r, "the device took nothing for 2 s", 6.0));
+        const double took = stop_time(r, 8.0);
+        INFO("the stop took " << took << " s");
+        CHECK(took < 5.0);
+        r.player.reset();
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+}
