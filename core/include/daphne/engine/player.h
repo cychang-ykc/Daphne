@@ -120,6 +120,10 @@ struct PlayerDeps {
 // Forgets what the player learned about devices in this process (the DoP rates they did not take, the notes shown).
 void forget_output_memo();
 
+// One playback. A Player plays once: start() is called at most once (a second call returns false and changes
+// nothing); to play again, make a new one. wait() is called from one thread, and not while the Player is being
+// destroyed. The other public functions may be called from any thread while it plays (atomics, its own lock).
+// (The C API's "any thread" contract is for the dc_* functions, which make a Player per dc_load.)
 class Player {
 public:
     Player();
@@ -129,7 +133,8 @@ public:
     Player& operator=(const Player&) = delete;
 
     // Opens the file and the device on the DSP thread; returns once playback has started (or failed).
-    // start_seconds: position to start from.
+    // start_seconds: position to start from. Once per Player: a second call returns false (and *error says why)
+    // before it touches anything, so the first playback goes on unchanged.
     bool start(const std::filesystem::path& path, const Settings& s, const OutputChoice& out, PlayCallbacks cb, std::string* error,
                double start_seconds = 0.0);
     // New settings, applied by the DSP thread; the latest call wins.
