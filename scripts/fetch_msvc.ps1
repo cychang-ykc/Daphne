@@ -88,7 +88,9 @@ function Get-SdkPayload($name) {
     $payload = $sdk.payloads | Where-Object { $_.fileName -eq "Installers\$name" } | Select-Object -First 1
     if (-not $payload) {
         # the SDK's installer names change between releases: list what this one has, for fixing the names below
-        $sdk.payloads | Where-Object { $_.fileName -like "Installers\*.msi" } | ForEach-Object { Write-Host "  has $($_.fileName)" }
+        Write-Host "  $($sdk.id) $($sdk.version): $(@($sdk.payloads).Count) payloads"
+        $sdk.payloads | Where-Object { $_.fileName -like "*.msi" } | ForEach-Object { Write-Host "  has $($_.fileName)" }
+        Write-Host "  $sdkComponent depends on: $(((Get-Package $sdkComponent).dependencies.PSObject.Properties.Name) -join ', ')"
         throw "MSVC: $name not in $($sdk.id)"
     }
     $file = Join-Path $sdkDir $name
