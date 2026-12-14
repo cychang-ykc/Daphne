@@ -113,7 +113,9 @@ void RingFeeder::write_sample(uint8_t* p, double v) {
             return;
         }
         default: {
-            const int32_t valid = f_.type == SampleType::Int24In32 ? 24 : 32;
+            // the bits the device takes (a 16-bit DAC behind an int24-in-32 stream: valid_bits 16, #87)
+            const int32_t top = f_.type == SampleType::Int24In32 ? 24 : 32;
+            const int32_t valid = f_.valid_bits > 0 ? std::min<int32_t>(f_.valid_bits, top) : top;
             const double s = std::ldexp(1.0, valid - 1);
             int64_t x = std::llrint(std::clamp(v * s + d, -s, s - 1));
             const int32_t y = static_cast<int32_t>(x << (32 - valid));
