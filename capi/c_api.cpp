@@ -46,6 +46,7 @@ struct dc_player {
     int track = 0;
     std::atomic<double> design{1.0};
     bool failed = false;
+    uint64_t seq = 0;                    // +1 at every change of track, report, failure or end (dc_state "seq")
 };
 
 namespace {
@@ -234,6 +235,7 @@ int load(dc_player* p, const std::filesystem::path& path, const char* settings_j
             p->error.clear();
             p->failed = false;
             p->report = {};
+            ++p->seq;
         }
         daphne::OutputChoice out;
         out.api = s.output.api;
@@ -243,6 +245,7 @@ int load(dc_player* p, const std::filesystem::path& path, const char* settings_j
             {
                 std::lock_guard<std::mutex> g(p->m);
                 p->report = r;
+                ++p->seq;
             }
             push_event(p, {{"type", "started"}});
         };
@@ -251,16 +254,24 @@ int load(dc_player* p, const std::filesystem::path& path, const char* settings_j
                 std::lock_guard<std::mutex> g(p->m);
                 p->report = r;
                 ++p->track;
+                ++p->seq;
             }
             push_event(p, {{"type", "track"}});
         };
         cb.on_event = [p](const std::string& e) { push_event(p, {{"type", "info"}, {"text", e}}); };
         cb.on_design = [p](double f) { p->design = f; };
-        cb.on_ended = [p]() { push_event(p, {{"type", "ended"}}); };
+        cb.on_ended = [p]() {
+            {
+                std::lock_guard<std::mutex> g(p->m);
+                ++p->seq;
+            }
+            push_event(p, {{"type", "ended"}});
+        };
         cb.on_changed = [p](const daphne::PlayReport& r) {
             {
                 std::lock_guard<std::mutex> g(p->m);
                 p->report = r;
+                ++p->seq;
             }
             push_event(p, {{"type", "changed"}});
         };
@@ -269,6 +280,7 @@ int load(dc_player* p, const std::filesystem::path& path, const char* settings_j
                 std::lock_guard<std::mutex> g(p->m);
                 p->failed = true;
                 p->error = e;
+                ++p->seq;
             }
             push_event(p, {{"type", "failed"}, {"error", e}});
         };
@@ -313,6 +325,7 @@ int load(dc_player* p, const std::filesystem::path& path, const char* settings_j
                                                [&](const dc_player::Event& x) { return x.json == started_event; }),
                                 p->events.end());
                 p->report = {};
+                ++p->seq;
             }
             put(err, err_len, "cancelled (dc_stop or dc_cancel)");
             return DC_ERR_CANCELLED;
@@ -322,6 +335,7 @@ int load(dc_player* p, const std::filesystem::path& path, const char* settings_j
             std::lock_guard<std::mutex> g(p->m);
             p->error = e;
             p->failed = true;
+            ++p->seq;
             if (player->last_failure_was_internal()) return DC_ERR_INTERNAL;
             return player->last_failure_was_device() ? DC_ERR_DEVICE : DC_ERR_FILE;
         }
@@ -408,27 +422,36 @@ DC_API int dc_state(dc_player* p, char* out, int len) {
     try {
         const auto pl = current(p);   // never waits for a load in progress
         json j;
-        std::string state = "idle";
-        double position = 0, duration = 0;
-        const bool failed = [&] {
+        // one snapshot: the state, position, track, report and error are read again when a callback changed them
+        // meanwhile (seq moved: a track started, the playback ended or failed), so they belong to the same moment
+        for (int attempt = 0;; ++attempt) {
+            std::string state = "idle";
+            double position = 0, duration = 0;
+            bool failed = false;
+            uint64_t seq0 = 0;
+            {
+                std::lock_guard<std::mutex> g(p->m);
+                failed = p->failed;
+                seq0 = p->seq;
+            }
+            if (pl) {
+                if (pl->ended()) state = "ended";
+                else if (failed) state = "failed";
+                else state = pl->paused() ? "paused" : "playing";
+                position = pl->position_seconds();
+            } else if (p->loading) {
+                state = "loading";
+            } else if (failed) {
+                state = "failed";
+            }
             std::lock_guard<std::mutex> g(p->m);
-            return p->failed;
-        }();
-        if (pl) {
-            if (pl->ended()) state = "ended";
-            else if (failed) state = "failed";
-            else state = pl->paused() ? "paused" : "playing";
-            position = pl->position_seconds();
-        } else if (p->loading) {
-            state = "loading";
-        } else if (failed) {
-            state = "failed";
+            if (p->seq != seq0 && attempt < 3) continue;
+            if (p->report.source.rate > 0 && p->report.source.frames > 0)
+                duration = static_cast<double>(p->report.source.frames) / p->report.source.rate;
+            j = {{"state", state}, {"position", position}, {"duration", duration}, {"track", p->track}, {"seq", p->seq},
+                 {"design", p->design.load()}, {"error", p->error}, {"report", report_json(p->report)}};
+            break;
         }
-        std::lock_guard<std::mutex> g(p->m);
-        if (p->report.source.rate > 0 && p->report.source.frames > 0)
-            duration = static_cast<double>(p->report.source.frames) / p->report.source.rate;
-        j = {{"state", state}, {"position", position}, {"duration", duration}, {"track", p->track},
-             {"design", p->design.load()}, {"error", p->error}, {"report", report_json(p->report)}};
         if (const auto ls = daphne::live_stats(); ls.active && pl)
             j["live"] = {{"fill", ls.fill}, {"read", ls.read}, {"resyncs", ls.resyncs}, {"starves", ls.starves}, {"adjust", ls.adjust}, {"target", ls.target}};
         if (pl) {
