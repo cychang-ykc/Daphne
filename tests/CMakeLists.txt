@@ -5,6 +5,7 @@ if(MSVC)
 endif()
 
 add_executable(daphne_tests
+    test_callback_gate.cpp
     test_capi.cpp
     test_channel.cpp
     test_chain.cpp

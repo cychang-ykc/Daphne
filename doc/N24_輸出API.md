@@ -49,6 +49,7 @@
 - 驅動要求重設或改變緩衝大小時重新開啟裝置（播放器在原位置繼續）。啟動後 0.5 s 內的一次會被忽略（驅動啟動時常會送一次）。10 秒內超過 3 次視為失敗。取樣率改變則停止播放並說明原因。
 - 驅動可能在自己的音訊執行緒呼叫 asioMessage / sampleRateDidChange，所以這兩個回呼不配置記憶體、不阻塞：記錄訊息以 `vsnprintf` 寫進預先配置的固定欄位（`try_lock` 取得；播放器正在讀取或已滿 64 則時捨棄並計數，下次 `take_notes()` 回報捨棄幾則），失敗原因寫進固定緩衝區後才以 release 設定 `failed()`，延遲是原子變數。
 - 驅動 DLL 永不卸載：經由 COM 釋放時會在 CoUninitialize 卸載，若驅動的執行緒還在收尾，就會在已釋放的程式碼中執行而當機。
+- 回呼沒有 context，經由一個閘門（`CallbackGate`，`callback_gate.h`）找到目前的串流：回呼先登記自己在裡面、再讀 owner；`close()` 先清掉 owner、再等裡面的回呼全部離開，之後才 disposeBuffers、Release。`stop()` 在驅動的 `stop()` 之後清掉回呼讀的環與 eof 指標，並等還在裡面的回呼離開：濾波器設計前的試播（`probe_before_design`）用堆疊上的環，試播結束後遲到的回呼找不到環，不會碰到已經不存在的物件。兩邊都是循序一致（與即時輸入的環、保留的 Core Audio 裝置相同的交握，N26）。修正前 `g_out` 是普通指標、在 Release 之後才清掉，`stop()` 也不清環的指標：驅動若在 stop 之後還呼叫回呼，就會碰到已釋放的物件或已結束的堆疊（#88）。閘門的單元測試（`[gate]`）在 ASan / TSan 下跑；ASIO 本身只在 Windows CI 編譯（CI 先執行 `fetch_asiosdk.ps1`）。
 - DSD 模式：環不夠時以 DSD 靜音（0x69）填補，不是 0。
 - 原生 DSD 結束時不切回 PCM（有些 DAC 在原生 DSD → PCM 的切換會爆音，而且關閉時跑一段 PCM 工作階段後，下一次原生 DSD 可能沒有聲音）：DAC 留在 DSD 模式，下一個 PCM 或 DoP 串流在自己的取樣率先送 0.2 s 全為 0 的 PCM，讓 DAC 離開 DSD 模式（有些 DAC 在原生 DSD 之後直接接 DoP 會在某一聲道持續發出嗶聲）。同一個程序裡的第一個 PCM / DoP 串流也這樣開始（不知道 DAC 之前停在什麼模式）。
 - 開始前兩個 buffer 都先填靜音（PCM 為 0、DSD 為 0x69），驅動程式在第一次 callback 之前播放的那一段不會是 createBuffers 留下的內容。

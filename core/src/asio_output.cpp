@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "daphne/engine/callback_gate.h"
 #include "daphne/engine/devices.h"
 #include "daphne/engine/text.h"
 
@@ -43,21 +44,27 @@ std::string AsioOutput::failure() const { return AudioOutput::failure(); }
 
 namespace {
 
-AsioOutput* g_out = nullptr;   // ASIO callbacks carry no context
+// ASIO callbacks carry no context: they reach the open stream through this gate. Closing (and stopping) waits for a
+// callback still inside, so one that comes late (a driver thread winding down) never touches a freed AsioOutput or a
+// ring that went away.
+CallbackGate g_gate;
+AsioOutput* stream_of(void* o) { return static_cast<AsioOutput*>(o); }
 
 // The DAC may be in native DSD mode: a native DSD stream ended (closes never switch it to PCM), or
 // nothing has played in this process yet. The next PCM / DoP stream starts with PCM zeros.
 std::atomic<bool> g_dac_in_dsd{true};
 
 void cb_buffer_switch(long index, ASIOBool) {
-    if (g_out) g_out->on_buffer(index);
+    g_gate.call([&](void* o) { stream_of(o)->on_buffer(index); });
 }
 void cb_rate_changed(ASIOSampleRate r) {
-    if (g_out) g_out->on_rate_changed(r);
+    g_gate.call([&](void* o) { stream_of(o)->on_rate_changed(r); });
 }
-long cb_message(long selector, long value, void*, double*) { return g_out ? g_out->on_message(selector, value) : 0; }
+long cb_message(long selector, long value, void*, double*) {
+    return g_gate.call(0L, [&](void* o) { return stream_of(o)->on_message(selector, value); });
+}
 ASIOTime* cb_buffer_switch_time_info(ASIOTime* p, long index, ASIOBool) {
-    if (g_out) g_out->on_buffer(index);
+    g_gate.call([&](void* o) { stream_of(o)->on_buffer(index); });
     return p;
 }
 
@@ -131,7 +138,7 @@ struct AsioOutput::Impl {
     IASIO* drv = nullptr;
     bool com_init = false;
     bool buffers = false;
-    bool running = false;
+    std::atomic<bool> running{false};   // (asioMessage reads it on the driver's thread)
     bool output_ready = false;
     bool dsd_started = false;   // a native DSD stream ran (the DAC is left in DSD mode)
     long lead_zero_frames = 0;  // PCM zeros before the stream (the DAC may be in DSD mode)
@@ -152,7 +159,7 @@ bool AsioOutput::open(const AsioOptions& opt, int rate, int channels, std::strin
         close();
         return false;
     };
-    if (g_out) return fail("another ASIO stream is open");
+    if (!g_gate.claim(this)) return fail("another ASIO stream is open");   // (close() lets go)
     impl_->com_init = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
 
     // pick the driver
@@ -250,10 +257,8 @@ bool AsioOutput::open(const AsioOptions& opt, int rate, int channels, std::strin
         impl_->infos[c].isInput = ASIOFalse;
         impl_->infos[c].channelNum = c;
     }
-    g_out = this;
-    r = drv->createBuffers(impl_->infos.data(), nch, bpref, &g_callbacks);
+    r = drv->createBuffers(impl_->infos.data(), nch, bpref, &g_callbacks);   // (asioMessage may come from here on)
     if (!asio_ok(r)) {
-        g_out = nullptr;
         char msg[128] = {};
         drv->getErrorMessage(msg);
         return fail("createBuffers failed: " + std::to_string(r) + " (" + msg + ")");
@@ -279,8 +284,8 @@ bool AsioOutput::start(ByteRing* ring, const std::atomic<bool>* eof, std::string
         if (error) *error = "ASIO stream not open";
         return false;
     }
-    ring_ = ring;
     eof_ = eof;
+    ring_ = ring;
     drained_ = false;
     failure_[0] = 0;
     failed_ = false;
@@ -307,7 +312,9 @@ bool AsioOutput::start(ByteRing* ring, const std::atomic<bool>* eof, std::string
 }
 
 void AsioOutput::on_buffer(long index) {
-    if (!ring_) return;
+    ByteRing* const ring = ring_.load();
+    const std::atomic<bool>* const eof = eof_.load();
+    if (!ring || !eof) return;
     if (impl_->lead_zero_frames > 0) {
         // after native DSD: plain PCM zeros first so the DAC leaves DSD mode (the ring waits meanwhile)
         const size_t half = static_cast<size_t>(buffer_frames_) * (fmt_.container_bits / 8);
@@ -327,7 +334,7 @@ void AsioOutput::on_buffer(long index) {
     impl_->last = now;
 
     const int block = fmt_.block_align();
-    if (feeder_.fill(tmp_.data(), buffer_frames_, ring_, eof_->load(), stats_)) drained_ = true;
+    if (feeder_.fill(tmp_.data(), buffer_frames_, ring, eof->load(), stats_)) drained_ = true;
     const int nch = fmt_.channels;
     const int ss = fmt_.container_bits / 8;
     for (int c = 0; c < nch; ++c) {
@@ -433,10 +440,16 @@ void AsioOutput::stop() {
         impl_->drv->stop();
         impl_->running = false;
     }
+    // the ring may go away now (the probe before a filter design has it on the stack): a callback that comes after
+    // the driver's stop() finds none, and one still inside is waited for
+    ring_ = nullptr;
+    eof_ = nullptr;
+    g_gate.drain();
 }
 
 void AsioOutput::close() {
     stop();
+    g_gate.release(this);   // no callback reaches this object any more (before the buffers and the driver go)
     if (impl_->drv) {
         if (impl_->buffers) impl_->drv->disposeBuffers();
         if (impl_->dsd_started) g_dac_in_dsd = true;   // left in DSD mode: the next PCM / DoP stream leads with zeros
@@ -445,10 +458,8 @@ void AsioOutput::close() {
         impl_->drv->Release();
         impl_->drv = nullptr;
     }
-    if (g_out == this) g_out = nullptr;
     if (impl_->com_init) CoUninitialize();
     impl_->com_init = false;
-    ring_ = nullptr;
 }
 
 #endif  // DAPHNE_HAVE_ASIO
