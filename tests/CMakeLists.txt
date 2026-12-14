@@ -19,6 +19,7 @@ add_executable(daphne_tests
     test_filter_design.cpp
     test_fma.cpp
     test_gain.cpp
+    test_lifecycle.cpp
     test_live.cpp
     test_match.cpp
     test_modulator.cpp
@@ -54,3 +55,8 @@ foreach(dll ${DAPHNE_FFMPEG_DLLS})
     add_custom_command(TARGET daphne_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${dll} $<TARGET_FILE_DIR:daphne_tests>)
 endforeach()
 daphne_warnings(daphne_tests)
+# the helper's queue and generations, on daphne-helper-test (a fake output: no device)
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+    add_test(NAME helper_queue COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/helper_queue.py $<TARGET_FILE:daphne-helper-test>)
+endif()

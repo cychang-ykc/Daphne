@@ -2098,3 +2098,51 @@ TEST_CASE("Player: a next track still opening at the boundary does not hold up t
         CHECK(r.tracks == 1);   // the open finished meanwhile: the boundary after the seek used it
     }
 }
+
+TEST_CASE("Player: output caps decide what a change and the dsd core do", "[player][caps]") {
+    // #100: paths of OutputCaps without a test before
+    SECTION("a buffer_ms change does not reopen an output whose buffer is the driver's (ASIO)") {
+        Rig r;
+        r.caps.takes_buffer_ms = false;
+        r.dev->speed = 4.0;
+        r.sources["sine"] = sine(44100, 1000.0, 3.0);
+        Settings s;
+        s.output.buffer_ms = 20;
+        REQUIRE(r.start("sine", s));
+        sleep_s(0.1);
+        s.output.buffer_ms = 100;
+        r.player->apply(s, OutputChoice{});
+        r.finish();
+        CHECK(r.ended);
+        CHECK(r.dev->opens.size() == 1);
+    }
+    SECTION("the same change reopens one that takes it (WASAPI, Core Audio)") {
+        Rig r;
+        r.dev->speed = 4.0;
+        r.sources["sine"] = sine(44100, 1000.0, 3.0);
+        Settings s;
+        s.output.buffer_ms = 20;
+        REQUIRE(r.start("sine", s));
+        sleep_s(0.1);
+        s.output.buffer_ms = 100;
+        r.player->apply(s, OutputChoice{});
+        r.finish();
+        CHECK(r.ended);
+        CHECK(r.dev->opens.size() == 2);
+    }
+    SECTION("the dsd core on an output that takes DSD sends it natively, not as DoP") {
+        Rig r;
+        r.caps.native_dsd = true;
+        r.sources["sine"] = sine(44100, 1000.0, 0.2);
+        Settings s;
+        s.core = CoreMode::Dsd;
+        s.modulator.osr = 64;
+        s.output.dsd_lead_in_ms = 20;
+        REQUIRE(r.start("sine", s));
+        r.finish();
+        CHECK(r.ended);
+        REQUIRE_FALSE(r.dev->opens.empty());
+        CHECK(r.dev->opens.front().dsd);
+        CHECK(r.dev->opens.front().rate == 2822400);
+    }
+}
