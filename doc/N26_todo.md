@@ -132,8 +132,10 @@
 
 #### F. 沒有測試涵蓋的部分
 
-- 打包腳本不在 CI：`pack-mac.sh`、`build_for_miku.ps1`、`fetch_*.ps1`，以及 C# 擴充的建置。
-- macOS 的 CI 沒有以 FFmpeg 建置（`DAPHNE_FFMPEG_DIR`）。
+- 打包（#95，2026-12-14）：`.github/workflows/package.yml` 每週日與手動執行，改到打包腳本或這個 workflow 的 PR 也會跑。
+  - windows：以這個 commit 當 MIKU 的 `Extensions/Daphne`，照 MIKU 自己的 Extensions workflow `dotnet publish`：MikuDeploy 跑 `build_for_miku.ps1`（FFmpeg、ASIO SDK 下載並檢查 SHA-256）並對 MIKU 建置 C# 擴充；檢查 `ext\daphne` 的檔案，保留為 artifact。
+  - tools：`fetch_cmake`、`fetch_ninja`、`fetch_msvc` 下載並檢查雜湊，可攜式 MSVC 編譯並連結一個程式。
+  - mac：`miku/pack-mac.sh` arm64 與 x86_64（FFmpeg 從原始碼、以 `DAPHNE_FFMPEG_DIR` 建置引擎與 helper），檢查模組資料夾、架構，arm64 的 helper 實際啟動；保留為 artifact。
 - 取消：
   - 快取打開時取消濾波器設計，快取裡不能留下檔案。
   - `parallel_for` 的例外與取消。
