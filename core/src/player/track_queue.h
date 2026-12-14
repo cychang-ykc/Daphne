@@ -56,8 +56,10 @@ public:
     void restore(const std::filesystem::path& path);
 
     // ---- preparation (processing thread)
-    // Starts preparing the host's next track when it changed; make() is called only then.
-    void kick(const std::function<Context()>& make);
+    // Starts preparing the host's next track when it changed; make() is called only then. With kMaxPreps
+    // preparations still running (stuck in the OS), none is started: note() says so once per track.
+    void kick(const std::function<Context()>& make, const std::function<void(const std::string&)>& note = {});
+    static constexpr size_t kMaxPreps = 2;
     void drop();
     // The preparation for np once it has opened the track, waiting up to 3 s while give_up() is false; it is then
     // consumed. Null when there is none (consumed too: a stale one), or when it is still opening (kept: preparing()).
@@ -75,6 +77,7 @@ private:
     std::optional<double> next_headroom_;  // its headroom_db (ReplayGain), applied at the decode boundary
     std::shared_ptr<Prep> prep_;
     std::vector<std::pair<std::shared_ptr<Prep>, std::thread>> threads_;
+    std::filesystem::path given_up_;       // not prepared: too many preparations running (said once)
 };
 
 }  // namespace daphne::playback

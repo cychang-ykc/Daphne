@@ -15,7 +15,7 @@ void Player::Impl::kick_prepare() {
         c.shape = cur ? cur->shape() : DspChain::Shape{};
         c.opener = deps.open_decoder;
         return c;
-    });
+    }, [this](const std::string& m) { event(m); });
 }
 
 void Player::Impl::cross_switch(std::unique_ptr<Decoder> nd, std::unique_ptr<DspChain> nc, const std::filesystem::path& np) {
