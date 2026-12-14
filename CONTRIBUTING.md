@@ -31,6 +31,8 @@ On Windows, `scripts\build.cmd` does the same (README, "Building"). Before you o
   build-tsan/bin/daphne_tests "[player],[capi],[live],[modulator],[gate]"
   ```
 
+- Some player tests depend on timing and on the filter cache (under `~/.cache` on Linux, `~/Library/Caches` on macOS and
+  `%LOCALAPPDATA%` on Windows). For repeatable runs, point `DAPHNE_FILTER_CACHE` at an empty folder, or set it to `off`.
 - A fix comes with a test that fails without it. A test name must not contain a comma, which Catch2 reads as a list of
   test specs.
 - The build has no warnings (`DAPHNE_WARNINGS_AS_ERRORS` is on in CI).
