@@ -1,0 +1,131 @@
+# The release paths that build.yml does not take (#95), weekly and by hand:
+#   windows  MIKU with this commit as its Extensions/Daphne module, published as MIKU's own Extensions workflow does:
+#            MikuDeploy runs scripts/build_for_miku.ps1 (FFmpeg and the ASIO SDK fetched and checked against their
+#            SHA-256) and builds the C# extension against MIKU; the module folder is checked and kept as an artifact
+#   tools    the download scripts a machine without Visual Studio needs (fetch_cmake, fetch_ninja, fetch_msvc): each
+#            pinned download is fetched and checked, and the portable MSVC compiles and links a program
+#   mac      miku/pack-mac.sh for arm64 and x86_64: FFmpeg from source (its SHA-256), the engine and the helper against
+#            it (DAPHNE_FFMPEG_DIR), the module folder checked and kept as an artifact
+# A failure here is a broken release path even when build.yml is green.
+name: Package
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 18 * * 0"   # Sundays 18:41 UTC
+  pull_request:             # a change to this workflow or to the packaging scripts runs it before it is merged
+    paths:
+      - .github/workflows/package.yml
+      - scripts/**
+      - miku/pack-mac.sh
+      - src/Daphne.Extension/**
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - name: MIKU
+        uses: actions/checkout@v4
+        with:
+          repository: JIZIBABADASHA/MIKU-Player
+          path: miku
+      - name: Daphne (this commit) as MIKU's Extensions/Daphne
+        uses: actions/checkout@v4
+        with:
+          path: miku/Extensions/Daphne
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      # cmd with PSModulePath cleared, as MIKU's workflow: build_for_miku.ps1 runs in Windows PowerShell, which cannot
+      # load its own modules (Get-FileHash, ...) with the PSModulePath that PowerShell 7 hands down
+      - name: Build MIKU with the Daphne module
+        shell: cmd
+        working-directory: miku
+        env:
+          DOTNET_CLI_TELEMETRY_OPTOUT: 1
+          DOTNET_NOLOGO: 1
+        run: |
+          set PSModulePath=
+          dotnet publish windows\MIKU.csproj -c Release -r win-x64 --self-contained true -o "%GITHUB_WORKSPACE%\out" -p:DebugType=none
+      - name: Check the module
+        shell: pwsh
+        run: |
+          $d = "out/ext/daphne"
+          $need = @("Daphne.Extension.dll", "daphne_core.dll", "LICENSE", "nlohmann-json-LICENSE.MIT", "FFmpeg-LICENSE.txt",
+                    "FFmpeg-SOURCE.txt", "web")
+          foreach ($n in $need) { if (-not (Test-Path (Join-Path $d $n))) { throw "missing in ${d}: $n" } }
+          foreach ($lib in "avformat", "avcodec", "avutil", "swresample") {
+            if (-not (Get-ChildItem $d -Filter "$lib-*.dll")) { throw "missing in ${d}: $lib-*.dll" }
+          }
+          Get-ChildItem -Recurse $d | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daphne-win-x64
+          path: out/ext/daphne
+
+  tools:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the pinned build tools
+        shell: powershell   # Windows PowerShell, as build_for_miku.ps1 runs them
+        run: |
+          $ErrorActionPreference = "Stop"
+          $t = Join-Path $env:RUNNER_TEMP "tools"
+          & scripts/fetch_cmake.ps1 -Dest (Join-Path $t "cmake")
+          & scripts/fetch_ninja.ps1 -Dest (Join-Path $t "ninja")
+          & scripts/fetch_msvc.ps1 -Dest (Join-Path $t "msvc")
+          $cmake = Get-ChildItem -Recurse (Join-Path $t "cmake") -Filter cmake.exe | Select-Object -First 1
+          & $cmake.FullName --version
+          & (Join-Path $t "ninja\ninja.exe") --version
+      - name: The portable MSVC compiles and links
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $msvc = Join-Path $env:RUNNER_TEMP "tools\msvc"
+          $vc = (Get-ChildItem (Join-Path $msvc "VC\Tools\MSVC") -Directory | Sort-Object { [version]$_.Name } | Select-Object -Last 1).FullName
+          $kits = Join-Path $msvc "Windows Kits\10"
+          $sdkv = (Get-ChildItem (Join-Path $kits "Include") -Directory | Sort-Object { [version]$_.Name } | Select-Object -Last 1).Name
+          $inc = Join-Path $kits "Include\$sdkv"
+          $lib = Join-Path $kits "Lib\$sdkv"
+          $env:PATH = "$vc\bin\Hostx64\x64;$kits\bin\$sdkv\x64;$env:PATH"
+          $env:INCLUDE = "$vc\include;$inc\ucrt;$inc\shared;$inc\um;$inc\winrt"
+          $env:LIB = "$vc\lib\x64;$lib\ucrt\x64;$lib\um\x64"
+          Set-Content hello.cpp '#include <cstdio>
+          #include <windows.h>
+          int main() { std::printf("portable MSVC ok %lu\n", GetCurrentProcessId() != 0 ? 1ul : 0ul); }'
+          cl /nologo /EHsc /std:c++20 hello.cpp
+          if ($LASTEXITCODE -ne 0) { throw "cl failed" }
+          ./hello.exe
+
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pack (miku/pack-mac.sh, arm64 and x86_64)
+        run: bash miku/pack-mac.sh "$PWD/out" arm64 x86_64
+      - name: Check the module
+        run: |
+          set -euo pipefail
+          for a in arm64 x64; do
+            d="out/$a/daphne"
+            for n in extension.js web bin/daphne-helper bin/libdaphne_core.dylib LICENSE nlohmann-json-LICENSE.MIT \
+                     FFmpeg-COPYING.LGPLv2.1 FFmpeg-SOURCE.txt; do
+              [ -e "$d/$n" ] || { echo "missing in $d: $n" >&2; exit 1; }
+            done
+            ls "$d"/bin/libavcodec.*.dylib >/dev/null
+            want=$([ "$a" = x64 ] && echo x86_64 || echo arm64)
+            lipo -archs "$d/bin/daphne-helper" | grep -qx "$want" || { echo "$d/bin/daphne-helper is not $want" >&2; exit 1; }
+            # the helper loads its core and FFmpeg from bin/ (the runner is arm64: run the arm64 one)
+            if [ "$a" = arm64 ]; then
+              printf '{"id":1,"cmd":"hello"}\n{"id":2,"cmd":"quit"}\n' | "$d/bin/daphne-helper" | tee helper.out
+              grep -q '"abi"' helper.out
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daphne-mac
+          path: out
