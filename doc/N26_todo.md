@@ -136,15 +136,14 @@
   - windows：以這個 commit 當 MIKU 的 `Extensions/Daphne`，照 MIKU 自己的 Extensions workflow `dotnet publish`：MikuDeploy 跑 `build_for_miku.ps1`（FFmpeg、ASIO SDK 下載並檢查 SHA-256）並對 MIKU 建置 C# 擴充；檢查 `ext\daphne` 的檔案，保留為 artifact。
   - tools：`fetch_cmake`、`fetch_ninja`、`fetch_msvc` 下載並檢查雜湊，可攜式 MSVC 編譯並連結一個程式。
   - mac：`miku/pack-mac.sh` arm64 與 x86_64（FFmpeg 從原始碼、以 `DAPHNE_FFMPEG_DIR` 建置引擎與 helper），檢查模組資料夾、架構，arm64 的 helper 實際啟動；保留為 artifact。
-- 取消：
-  - 快取打開時取消濾波器設計，快取裡不能留下檔案。
-  - `parallel_for` 的例外與取消。
-  - 載入進行中呼叫 `dc_destroy`。
-  - helper 的佇列與世代號。
-  - C# 擴充的取代邏輯。
-- 輸出能力：
-  - `takes_buffer_ms = false` 時，改 `buffer_ms` 不能重開裝置。
-  - `native_dsd` 與 dsd 核心，以及 `output.dsd = dop`。
+- 取消、生命週期與輸出能力（#100，2026-12-14 補上測試）：
+  - 快取打開時取消濾波器設計，快取裡沒有留下檔案（`[lifecycle]`「a cancelled design leaves no file in the cache」）。
+  - `parallel_for`：工作執行緒的例外在呼叫端、所有部分結束後丟出；取消到達每一條工作執行緒（`[lifecycle]`）。
+  - 載入進行中呼叫 `dc_destroy`：中斷載入、等它返回再釋放（`[capi][lifecycle]`，ASan 下跑）。
+  - 兩個 `dc_player` 同時存在：支援，各自獨立，共用的程序全域狀態寫在 N4「多個 dc_player」（`[capi][lifecycle]`）。
+  - helper 的佇列與世代號：`daphne-helper-test`（同一份 `helper/main.cpp`，`DAPHNE_HELPER_TEST`：假輸出、開裝置的時間由 `DAPHNE_HELPER_TEST_OPEN_S` 決定，不隨產品發佈）由 `tests/helper_queue.py` 驅動（ctest `helper_queue`）：後來的 load 取消前一個；stop 取消正在跑與排隊中的 load；load 等待中 state 立刻回答。
+  - C# 擴充的取代邏輯：抽成不依賴 MIKU 的 `LoadOrder`（`src/Daphne.Extension/LoadOrder.cs`），`tests/Daphne.Extension.Tests`（xUnit，Windows CI `dotnet test`）測編號、stop 的世代、等待時每 50 ms 取消前一個且只有最新的會取消、Dispose 後不再取消。`DaphneEngine` 改用它，行為不變；擴充本身要 MIKU 才能編譯，由 `package.yml`（#95）對 MIKU 建置（改到 `src/Daphne.Extension` 的 PR 也會跑）。
+  - 輸出能力：`takes_buffer_ms = false` 時改 `buffer_ms` 不重開裝置（會取用的輸出則重開）；`native_dsd` 的輸出上 dsd 核心直接送 DSD（`[player][caps]`）；`output.dsd = dop` 原本就有測試（「DSD128, DSD64, then PCM」）。
 
 #### 用語
 

@@ -43,6 +43,44 @@
 
 #include "daphne_core.h"
 
+#ifdef DAPHNE_HELPER_TEST
+// daphne-helper-test (tests only, not shipped): the same helper on a fake output and memory sources, so a test can
+// drive its queue and generations without a device (tests/helper_queue.py). DAPHNE_HELPER_TEST_OPEN_S: how long
+// every device open takes (a driver that hangs a while); any path plays 3 s of a 1 kHz sine at 44.1 kHz.
+#include <cstdlib>
+
+#include "daphne/platform/platform.h"
+#include "fake_output.h"
+#include "internal.h"
+
+namespace {
+void use_fake_output() {
+    const auto v = daphne::platform::get_env("DAPHNE_HELPER_TEST_OPEN_S");   // (std::getenv: MSVC C4996)
+    const double open_s = v ? std::atof(v->c_str()) : 0.0;
+    static const auto dev = std::make_shared<test::FakeDevice>();
+    dev->speed = 1.0;
+    static const auto music = [] {
+        auto s = std::make_shared<test::Signal>();
+        const int64_t frames = 3 * 44100;
+        s->info.rate = 44100, s->info.channels = 2, s->info.frames = frames, s->info.codec = "TEST";
+        s->x.resize(static_cast<size_t>(frames) * 2);
+        for (int64_t i = 0; i < frames; ++i) s->x[2 * i] = s->x[2 * i + 1] = 0.5 * std::sin(2 * 3.141592653589793 * 1000.0 * i / 44100);
+        return s;
+    }();
+    static daphne::PlayerDeps deps;
+    const auto inner = test::fake_opener(dev);
+    deps.open_output = [inner, open_s](const daphne::OutputRequest& r, std::string* e) {
+        std::this_thread::sleep_for(std::chrono::duration<double>(open_s));
+        return inner(r, e);
+    };
+    deps.open_decoder = [](const std::filesystem::path&, std::string*) -> std::unique_ptr<daphne::Decoder> {
+        return std::make_unique<test::MemoryDecoder>(music);
+    };
+    dc_internal_player_deps(&deps);
+}
+}  // namespace
+#endif
+
 using json = nlohmann::json;
 
 namespace {
@@ -316,6 +354,9 @@ int main() {
     std::signal(SIGPIPE, SIG_IGN);
 #endif
     std::ios::sync_with_stdio(false);
+#ifdef DAPHNE_HELPER_TEST
+    use_fake_output();
+#endif
     Helper h;
     h.run();
     return 0;
