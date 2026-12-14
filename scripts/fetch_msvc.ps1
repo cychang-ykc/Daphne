@@ -85,12 +85,11 @@ foreach ($id in "Microsoft.VC.$msvc.Tools.HostX64.TargetX64.base", "Microsoft.VC
 $sdkDir = Join-Path $dl "sdk"
 New-Item -ItemType Directory -Force $sdkDir | Out-Null
 function Get-SdkPayload($name) {
-    $payload = $sdk.payloads | Where-Object { $_.fileName -eq "Installers\$name" } | Select-Object -First 1
+    # the manifest names them Installers\<name> or (since late 2026) Installers/<name>
+    $payload = $sdk.payloads | Where-Object { ($_.fileName -replace '/', '\') -eq "Installers\$name" } | Select-Object -First 1
     if (-not $payload) {
         # the SDK's installer names change between releases: list what this one has, for fixing the names below
-        Write-Host "  $($sdk.id) $($sdk.version): $(@($sdk.payloads).Count) payloads"
         $sdk.payloads | Where-Object { $_.fileName -like "*.msi" } | ForEach-Object { Write-Host "  has $($_.fileName)" }
-        Write-Host "  $sdkComponent depends on: $(((Get-Package $sdkComponent).dependencies.PSObject.Properties.Name) -join ', ')"
         throw "MSVC: $name not in $($sdk.id)"
     }
     $file = Join-Path $sdkDir $name
