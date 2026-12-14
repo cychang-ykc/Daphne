@@ -30,18 +30,18 @@ public sealed partial class DaphneEngine : IAudioEngine
 {
     readonly Settings _s;
     readonly DaphneOptions _opts;
-    readonly SemaphoreSlim _gate = new(1, 1);
     IntPtr _p;
     Thread _poll;
     volatile bool _disposed;
 
     // The core's calls that change what plays never run on MIKU's thread: dc_stop / dc_apply wait for a load in
     // progress or a driver that is slow to let go (MIKU froze on a track change while the Audiobyte driver hung).
-    // A stop bumps _epoch and runs dc_stop in the background (it cancels a load in progress: DC_ERR_CANCELLED); a load
-    // first waits for the stops before it, and is not taken as playing when a stop came while it ran.
+    // A stop bumps the epoch (LoadOrder.Stop) and runs dc_stop in the background (it cancels a load in progress:
+    // DC_ERR_CANCELLED); a load first waits for the stops before it, and is not taken as playing when a stop came while
+    // it ran.
     // A load also cancels the one before it (dc_cancel): a track change during a long first design does not wait for
     // the design of the track left; a load that a later one or a stop replaced while it waited is skipped.
-    long _epoch, _loadSeq;
+    readonly LoadOrder _order = new();   // the loads' numbers, the stops, one load at a time
     readonly object _nativeLock = new();
     Task _stopping = Task.CompletedTask, _loading = Task.CompletedTask, _applying = Task.CompletedTask;
     // The calls made on the caller's thread (pause, seek, the meter, the next track, the state): MIKU makes them while
@@ -293,8 +293,7 @@ public sealed partial class DaphneEngine : IAudioEngine
     {
         LastFailureWasDevice = false;
         if (t == null) return;
-        long mine = Interlocked.Increment(ref _loadSeq);
-        long epoch = Interlocked.Read(ref _epoch);   // a stop from here on: this load does not play
+        var (mine, epoch) = _order.Begin();   // a stop from here on: this load does not play
         _wanted = t; _wantedSeek = seek; _wantedPlay = play;
         Loading?.Invoke(t);
         if (t.IsLive)
@@ -303,7 +302,7 @@ public sealed partial class DaphneEngine : IAudioEngine
             {
                 // this load took its number but cannot start: what came before (a load in its design, a track) stops
                 // here as for a stop, or it would start with nobody to pause, seek or meter it (it sees a later number)
-                Interlocked.Increment(ref _epoch);
+                _order.Stop();
                 _ = StopNative();
                 _loaded = false;
                 _playing = false;
@@ -319,10 +318,10 @@ public sealed partial class DaphneEngine : IAudioEngine
         {
             try { await Task.WhenAny(ReleaseOthers(), Task.Delay(1500)); } catch (Exception ex) { Log.Error("ReleaseOthers", ex); }
         }
-        await EnterReplacing(mine);
+        await _order.Enter(mine, CancelEarlierLoad, () => _disposed);
         try
         {
-            if (Replaced(mine, epoch)) return;   // a later track or a stop came while this load waited
+            if (_order.Replaced(mine, epoch)) return;   // a later track or a stop came while this load waited
             _track = t;
             _next = null;
             _pausedAt = seek;
@@ -335,16 +334,16 @@ public sealed partial class DaphneEngine : IAudioEngine
             string err = null;
             Task<int> load;
             lock (_nativeLock)
-                _loading = load = Task.Run(() => Replaced(mine, epoch) || _disposed ? DaphneNative.ErrCancelled : DaphneNative.Load(_p, path, json, seek, play, out err));
+                _loading = load = Task.Run(() => _order.Replaced(mine, epoch) || _disposed ? DaphneNative.ErrCancelled : DaphneNative.Load(_p, path, json, seek, play, out err));
             int r = await load;
-            if (epoch != Interlocked.Read(ref _epoch))
+            if (_order.Stopped(epoch))
             {
                 // stopped while it loaded: dc_stop cancelled it (DC_ERR_CANCELLED) or stops it now; not playing
                 if (r == DaphneNative.Ok) _ = StopNative();
                 return;
             }
             // a later track came while it loaded: cancelled (dc_cancel), or started just before; the later load stops it
-            if (mine != Interlocked.Read(ref _loadSeq)) return;
+            if (!_order.IsLatest(mine)) return;
             if (r != DaphneNative.Ok) { Fail(r, err); return; }
             _loaded = true;
             _playing = play;
@@ -354,28 +353,18 @@ public sealed partial class DaphneEngine : IAudioEngine
             ApplyHardwareVolume();
             QueueNext();
         }
-        finally { _gate.Release(); Changed?.Invoke(); }
+        finally { _order.Leave(); Changed?.Invoke(); }
     }
 
-    bool Replaced(long mine, long epoch) => mine != Interlocked.Read(ref _loadSeq) || epoch != Interlocked.Read(ref _epoch);
-
     /// <summary>
-    /// Waits for the gate while the load holding it (an earlier track) is cancelled. Repeated every 50 ms while this
-    /// is the latest load: the earlier one may not have reached dc_load yet, where a cancel takes effect. dc_cancel
-    /// returns at once (it sets a flag) and only touches a load in progress, which can only be the earlier one while
-    /// this one waits; it is called here, not queued, so it never lands after this load has entered.
+    /// A later load waits for the one before (LoadOrder.Enter): it cancels that one's dc_load (dc_cancel returns at once
+    /// and only touches a load in progress); called there, not queued, so it never lands after this load has entered.
     /// </summary>
-    async Task EnterReplacing(long mine)
+    void CancelEarlierLoad()
     {
-        var enter = _gate.WaitAsync();
-        while (!enter.IsCompleted && !_disposed)
-        {
-            if (mine == Interlocked.Read(ref _loadSeq) && EnterDirect())
-                try { DaphneNative.dc_cancel(_p); }
-                finally { LeaveDirect(); }
-            await Task.WhenAny(enter, Task.Delay(50));
-        }
-        await enter;
+        if (!EnterDirect()) return;
+        try { DaphneNative.dc_cancel(_p); }
+        finally { LeaveDirect(); }
     }
 
     // The core's messages are English (they go to the log as they are); the common ones are shown to the user in
@@ -554,7 +543,7 @@ public sealed partial class DaphneEngine : IAudioEngine
 
     public void Stop()
     {
-        Interlocked.Increment(ref _epoch);
+        _order.Stop();
         _ = StopNative();
         _loaded = false;
         _playing = false;
@@ -811,9 +800,9 @@ public sealed partial class DaphneEngine : IAudioEngine
     {
         _disposed = true;
         // pairs with EnterDirect's Interlocked.Increment: a direct call either sees _disposed or is counted. Its own line:
-        // not left to the _epoch increment below, which a later change could move or drop
+        // not left to the epoch increment below, which a later change could move or drop
         Interlocked.MemoryBarrier();
-        Interlocked.Increment(ref _epoch);
+        _order.Stop();
         var stop = StopNative(last: true);   // cancels a load in progress
         RestoreHardwareVolume();
         _hwDevice?.Dispose();

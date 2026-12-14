@@ -439,5 +439,56 @@ TEST_CASE("C API: dc_state has a seq that moves with every start track end and f
     CHECK(seq_of(pl) > s1);   // the end
     dc_stop(pl);
     dc_destroy(pl);
+}
+
+TEST_CASE("C API: dc_destroy during a load cancels it and waits for it", "[capi][lifecycle]") {
+    // #100: the load holds `op` in a slow device open; dc_destroy cancels it, waits for it to return, then frees
+    // (ASan: nothing touches the freed player)
+    SlowRig rig;
+    const auto deps = rig.deps(0.8);
+    dc_internal_player_deps(&deps);
+    dc_player* pl = dc_create();
+    REQUIRE(pl);
+    std::atomic<int> code{1};
+    std::thread loader([&] {
+        char err[256] = {};
+        code = dc_load_utf8(pl, "a.test", R"({"output": {"rate": "native"}})", 0.0, 1, err, sizeof err);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));   // in the slow open
+    const auto t0 = std::chrono::steady_clock::now();
+    dc_destroy(pl);
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(code == DC_ERR_CANCELLED);   // returned before dc_destroy did
+    loader.join();
+    CHECK(took < 3.0);
+    CHECK(rig.dev->frames() == 0);   // the device was not started
+    dc_internal_player_deps(nullptr);
+}
+
+TEST_CASE("C API: two players at once are independent apart from the process-wide state", "[capi][lifecycle]") {
+    // #100: supported; what they share is listed in N4 (design threads, output memo, the kept device, the live bus,
+    // one ASIO stream). Here: one plays, the other stays idle; each stops and goes on its own.
+    SlowRig rig;
+    rig.dev->speed = 0;
+    const auto deps = rig.deps(0.0);
+    dc_internal_player_deps(&deps);
+    dc_player* a = dc_create();
+    dc_player* b = dc_create();
+    REQUIRE(a);
+    REQUIRE(b);
+    char err[256] = {};
+    REQUIRE(dc_load_utf8(a, "a.test", R"({"output": {"rate": "native"}})", 0.0, 0, err, sizeof err) == DC_OK);
+    CHECK(state_of(a) == "paused");
+    CHECK(state_of(b) == "idle");
+    dc_stop(b);   // nothing to stop: a goes on
+    CHECK(state_of(a) == "paused");
+    dc_stop(a);
+    CHECK(state_of(a) == "idle");
+    REQUIRE(dc_load_utf8(b, "a.test", R"({"output": {"rate": "native"}})", 0.0, 0, err, sizeof err) == DC_OK);
+    CHECK(state_of(b) == "paused");
+    CHECK(state_of(a) == "idle");
+    dc_destroy(a);
+    CHECK(state_of(b) == "paused");
+    dc_destroy(b);
     dc_internal_player_deps(nullptr);
 }

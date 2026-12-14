@@ -11,3 +11,5 @@ icon/
 third_party/ffmpeg-src/
 build-mac-*/
 .tools/
+tests/*/bin/
+tests/*/obj/

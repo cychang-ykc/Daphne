@@ -53,6 +53,10 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+      # the MIKU extension's logic that needs no MIKU (tests/Daphne.Extension.Tests: the load order, #100)
+      - name: Extension tests (C#)
+        if: matrix.name == 'windows'
+        run: dotnet test tests/Daphne.Extension.Tests --nologo
       # the Mac shell (miku/*.js): its syntax, and the engine against a fake helper client
       - name: Mac shell (JavaScript)
         if: matrix.name == 'linux'
