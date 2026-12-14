@@ -35,7 +35,9 @@ On Windows, `scripts\build.cmd` does the same (README, "Building"). Before you o
   `%LOCALAPPDATA%` on Windows). For repeatable runs, point `DAPHNE_FILTER_CACHE` at an empty folder, or set it to `off`.
 - A fix comes with a test that fails without it. A test name must not contain a comma, which Catch2 reads as a list of
   test specs.
-- The build has no warnings (`DAPHNE_WARNINGS_AS_ERRORS` is on in CI).
+- The build has no warnings (`DAPHNE_WARNINGS_AS_ERRORS` is on in CI). MSVC warns about things GCC and Clang do not, such as
+  a local that hides a member (C4458) or `std::getenv` (C4996; use `platform::get_env`), so a change that builds
+  cleanly on Linux can still fail the Windows job.
 
 CI (`build.yml`) builds and tests on Windows, Linux (with and without FFmpeg) and macOS. `package.yml` builds the MIKU
 extension for both systems once a week and when the packaging scripts change.
