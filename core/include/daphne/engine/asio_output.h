@@ -98,8 +98,9 @@ private:
     std::string name_;
     std::atomic<double> latency_ms_{0.0};
     int buffer_frames_ = 0;
-    ByteRing* ring_ = nullptr;
-    const std::atomic<bool>* eof_ = nullptr;
+    // what the callback reads: set by start(), cleared by stop() and close() (which then wait for a callback still inside)
+    std::atomic<ByteRing*> ring_{nullptr};
+    std::atomic<const std::atomic<bool>*> eof_{nullptr};
     std::atomic<bool> drained_{false};
     std::atomic<bool> failed_{false};
     char failure_[160] = {};   // written before failed_ is set (release), read after it (acquire)

@@ -37,7 +37,7 @@ jobs:
       matrix:
         include:
           - { name: asan, flags: "address,undefined", tests: "" }
-          - { name: tsan, flags: "thread", tests: "[player],[capi],[live],[modulator]" }
+          - { name: tsan, flags: "thread", tests: "[player],[capi],[live],[modulator],[gate]" }
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     env:
