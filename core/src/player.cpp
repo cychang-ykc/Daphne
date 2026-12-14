@@ -28,7 +28,7 @@ Player::~Player() {
 bool Player::start(const std::filesystem::path& path, const Settings& s, const OutputChoice& out, PlayCallbacks cb, std::string* error,
                    double start_seconds) {
     Impl& p = *impl_;
-    if (p.started.exchange(true)) {   // first, before anything the running playback uses is touched (#93)
+    if (p.start_called.exchange(true)) {   // first, before anything the running playback uses is touched (#93)
         if (error) *error = "this player was started already: a Player plays once (make a new one)";
         return false;
     }
