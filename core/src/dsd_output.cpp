@@ -25,7 +25,7 @@ constexpr auto kBitrev = make_bitrev();
 bool dop_capable(const DeviceFormat& f) {
     switch (f.type) {
         case SampleType::Int32:
-        case SampleType::Int24In32:
+        case SampleType::Int24In32: return f.valid_bits == 0 || f.valid_bits >= 24;   // (a 16-bit DAC behind it: no, #87)
         case SampleType::Packed24: return true;
         case SampleType::Int32Low: return f.valid_bits >= 24;
         default: return false;

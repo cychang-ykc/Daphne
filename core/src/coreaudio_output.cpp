@@ -451,6 +451,22 @@ struct CoreAudioOutput::Impl {
         return changed;
     }
 
+    // Exclusive: the fewest integer bits the DAC takes at this rate on the streams carrying our channels, at most 24
+    // (what the stream is written in). Below 24 when the DAC has no format of 24 bits or more there (raise_physical left
+    // it): the chain then dithers to that many bits, so the HAL's conversion to it loses nothing (#87). A float or
+    // unknown physical format counts as 24.
+    int physical_bits(const std::vector<size_t>& used) const {
+        int bits = 24;
+        for (size_t i : used) {
+            if (i >= streams.size()) continue;
+            AudioStreamBasicDescription f{};
+            if (!ca::get(streams[i], kAudioStreamPropertyPhysicalFormat, f)) continue;
+            if (ca::is_integer_pcm(f) && ca::same_rate(f.mSampleRate, rate) && f.mBitsPerChannel > 0)
+                bits = std::min(bits, static_cast<int>(f.mBitsPerChannel));
+        }
+        return bits;
+    }
+
     // Sets the nominal rate while the IO runs and waits until the device reports it (up to 1.5 s).
     bool change_rate(double want) {
         if (ca::set(dev, kAudioDevicePropertyNominalSampleRate, static_cast<Float64>(want)) != noErr) return false;
@@ -772,7 +788,11 @@ bool CoreAudioOutput::open(const CoreAudioOptions& opt, int rate, int channels, 
     fmt_.channels = channels;
     fmt_.type = SampleType::Int24In32;
     fmt_.container_bits = 32;
-    fmt_.valid_bits = 24;
+    fmt_.valid_bits = m.exclusive ? m.physical_bits(used) : 24;   // (shared: the mixer's float format)
+    if (fmt_.valid_bits < 24)
+        m.note("the DAC takes " + std::to_string(fmt_.valid_bits) + " bits at " + khz(m.rate) + ": the output is dithered to " +
+             std::to_string(fmt_.valid_bits) + " bits (bit-perfect only for sources of up to " + std::to_string(fmt_.valid_bits) +
+             " bits; no DoP)");
     matched_ = m.conv || ca::same_rate(m.rate, rate);
     m.last_ns.store(0, std::memory_order_relaxed);   // (kept: not the gap since the last track's callbacks)
     m.owner.store(this, std::memory_order_release);

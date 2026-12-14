@@ -1775,6 +1775,55 @@ TEST_CASE("Player: a reopen while paused keeps the position", "[player]") {
     CHECK(r.dev->opens.size() == 2);
 }
 
+TEST_CASE("Player: a DAC that takes 16 bits behind a 24-bit stream gets 16-bit samples", "[player][bits]") {
+    // Core Audio exclusive on a 16-bit-only DAC: an int24-in-32 stream with valid_bits 16 (#87)
+    Rig r;
+    r.dev->type = SampleType::Int24In32, r.dev->container_bits = 32, r.dev->valid_bits = 16;
+    SECTION("a 24-bit source is dithered to 16 bits and says why it is not bit-perfect") {
+        r.sources["a"] = int24_noise(44100, 2, 44100 / 5, 11);
+        REQUIRE(r.start("a", Settings{}));
+        const auto rep = r.finish();
+        CHECK(r.ended);
+        CHECK_FALSE(rep.bit_perfect);
+        CHECK(rep.not_bit_perfect_reason == "device resolution 16-bit < source 24-bit");
+        const auto x = r.dev->samples32();
+        REQUIRE(x.size() >= 2u * 44100 / 5);
+        size_t off = 0, nonzero = 0;
+        for (int32_t v : x) off += (v & 0xFFFF) != 0, nonzero += v != 0;
+        CHECK(off == 0);   // on the 16-bit grid: the DAC's conversion loses nothing
+        CHECK(nonzero > x.size() / 2);
+    }
+    SECTION("a 16-bit source plays bit-perfect") {
+        auto s = int24_noise(44100, 2, 44100 / 5, 12);
+        s->info.bits = 16;
+        for (auto& v : s->x) v = std::floor(v * 32768.0) / 32768.0;
+        r.sources["a"] = s;
+        REQUIRE(r.start("a", Settings{}));
+        const auto rep = r.finish();
+        CHECK(r.ended);
+        CHECK(rep.bit_perfect);
+        const auto x = r.dev->samples32();
+        REQUIRE(x.size() >= s->x.size());
+        bool same = true;
+        for (size_t i = 0; i < s->x.size(); ++i) same &= x[i] == static_cast<int32_t>(std::lrint(s->x[i] * 32768.0)) * 65536;
+        CHECK(same);
+    }
+    SECTION("the dsd core falls back to PCM: DoP does not fit in 16 bits") {
+        r.sources["a"] = sine(44100, 1000.0, 0.2);
+        Settings s;
+        s.core = CoreMode::Dsd;
+        s.modulator.osr = 64;
+        REQUIRE(r.start("a", s));
+        r.finish();
+        CHECK(r.ended);
+        CHECK(r.saw("DoP needs a 24- or 32-bit integer device format"));
+        CHECK(r.saw("int16-in-32"));
+        REQUIRE_FALSE(r.dev->opens.empty());
+        CHECK_FALSE(r.dev->opens.back().dsd);
+        CHECK(r.dev->opens.back().rate == 88200);
+    }
+}
+
 #ifdef _WIN32
 // A DSF whose path is past MAX_PATH (260 characters) opens (the DSD file reader) and plays through the player. MIKU
 // does not declare longPathAware, so without \\?\ the file was refused: "load failed (-3): cannot open the file" (an
