@@ -80,6 +80,7 @@ struct Player::Impl {
     std::string start_err;
     std::optional<std::pair<Settings, OutputChoice>> pending;
     std::atomic<bool> cancel{false}, done{false};
+    std::atomic<bool> started{false};  // start() was called (a Player plays once)
     std::atomic<int64_t> pos{0};
     bool ok = false;
     Stream* stream = nullptr;          // what is playing (play)
