@@ -1,5 +1,6 @@
 #include "track_queue.h"
 
+#include <algorithm>
 #include <chrono>
 
 #include "common.h"
@@ -31,7 +32,7 @@ void TrackQueue::restore(const std::filesystem::path& path) {
 
 std::string TrackQueue::chain_key(const Settings& cs, const DeviceFormat& cf) { return settings_to_json(cs).dump() + "|" + describe(cf); }
 
-void TrackQueue::kick(const std::function<Context()>& make) {
+void TrackQueue::kick(const std::function<Context()>& make, const std::function<void(const std::string&)>& note) {
     for (auto it = threads_.begin(); it != threads_.end();) {   // reap the finished ones
         if (it->first->done && it->first != prep_) {
             it->second.join();
@@ -48,6 +49,19 @@ void TrackQueue::kick(const std::function<Context()>& make) {
     if (prep_ && prep_->path == np) return;
     drop();
     if (np.empty()) return;
+    // At most kMaxPreps preparations alive: what piles up is a thread stuck in the OS opening or reading a file (a
+    // network share, an external disk waking up), which a cancel cannot reach. Never wait for one here (the processing
+    // thread would stall with it): the next track is then not prepared, the boundary opens it (not gapless), and a
+    // later kick tries again once a thread has ended (#91).
+    const auto alive = static_cast<size_t>(std::count_if(threads_.begin(), threads_.end(), [](const auto& t) { return !t.first->done; }));
+    if (alive >= kMaxPreps) {
+        if (given_up_ != np && note)
+            note("the next track is not prepared ahead: " + std::to_string(alive) +
+                 " earlier preparations are still stuck opening or reading their files (the boundary is not gapless)");
+        given_up_ = np;
+        return;
+    }
+    given_up_.clear();
     auto p = std::make_shared<Prep>();
     p->path = np;
     const Context c = make();

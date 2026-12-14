@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -27,6 +28,7 @@
 #include "daphne/engine/settings.h"
 #include "../core/src/player/crossfader.h"
 #include "../core/src/player/throughput.h"
+#include "../core/src/player/track_queue.h"
 #include "fake_output.h"
 #include "test_util.h"
 
@@ -78,6 +80,7 @@ struct Rig {
     std::unique_ptr<Player> player;
     OutputCaps caps;   // what the fake output says it offers
     OutputProbeQuery probe;   // what the device offers before it is opened (none: unknown, nothing remembered)
+    std::function<void(const std::string&)> on_open;   // called on the opening thread before every decoder opens
 
     PlayerDeps deps() {
         PlayerDeps d;
@@ -85,6 +88,7 @@ struct Rig {
         d.output_caps = [this](const OutputChoice&) { return caps; };
         d.probe_output = probe;
         d.open_decoder = [this](const std::filesystem::path& p, std::string* e) -> std::unique_ptr<Decoder> {
+            if (on_open) on_open(platform::path_to_utf8(p));
             const auto it = sources.find(platform::path_to_utf8(p));
             if (it == sources.end()) return open_decoder(p, e);
             return std::make_unique<test::MemoryDecoder>(it->second);
@@ -1982,4 +1986,48 @@ TEST_CASE("Player: a stop is not held up by a device that takes nothing", "[play
         std::error_code ec;
         std::filesystem::remove(path, ec);
     }
+}
+
+TEST_CASE("Player: next tracks whose files never open do not pile up preparation threads", "[player][gapless]") {
+    // a network share or a sleeping disk: the OS does not return from opening the file, and a cancel cannot reach it (#91)
+    Rig r;
+    r.dev->speed = 1.0;
+    r.sources["a"] = int24_noise(44100, 2, 6 * 44100, 21);
+    std::mutex m;
+    std::condition_variable cv;
+    bool release = false;
+    std::atomic<int> inside{0}, most{0}, stuck_opens{0};
+    r.on_open = [&](const std::string& p) {
+        if (p.rfind("stuck", 0) != 0) return;
+        stuck_opens++;
+        const int n = ++inside;
+        for (int k = most.load(); n > k && !most.compare_exchange_weak(k, n);) {
+        }
+        std::unique_lock<std::mutex> l(m);
+        cv.wait(l, [&] { return release; });
+        --inside;
+    };
+    REQUIRE(r.start("a", Settings{}));
+    for (int i = 0; i < 100; ++i) {
+        r.player->set_next(platform::path_from_utf8("stuck" + std::to_string(i)));
+        sleep_s(0.01);
+    }
+    CHECK(most.load() <= static_cast<int>(playback::TrackQueue::kMaxPreps));
+    CHECK(stuck_opens.load() <= static_cast<int>(playback::TrackQueue::kMaxPreps));
+    CHECK(saw_within(r, "the next track is not prepared ahead", 1.0));
+    // the processing thread is not held up: a seek is done at once
+    r.player->seek(3.0);
+    CHECK(saw_within(r, "seek to 3", 1.0));
+    // the opens come back: the threads end and are reaped; the last next track is then prepared
+    r.player->set_next(platform::path_from_utf8("a"));
+    {
+        std::lock_guard<std::mutex> l(m);
+        release = true;
+    }
+    cv.notify_all();
+    const auto t0 = std::chrono::steady_clock::now();
+    while (inside.load() > 0 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2)) sleep_s(0.01);
+    CHECK(inside.load() == 0);
+    CHECK(stop_time(r, 5.0) < 2.0);
+    r.finish();
 }
