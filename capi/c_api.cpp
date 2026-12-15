@@ -168,7 +168,7 @@ extern "C" {
 // 3: dc_keep_device, dc_release_device, dc_device_kept
 // 4: dc_cancel; dc_stop cancels a load in progress (DC_ERR_CANCELLED); dc_state "loading"
 // 5: dc_load returns DC_ERR_INTERNAL for a failure inside the engine (before: DC_ERR_FILE)
-DC_API int dc_abi_version(void) { return 5; }
+DC_API int dc_abi_version(void) { return 6; }
 DC_API const char* dc_version(void) { return "daphne 0.1.0"; }
 
 DC_API dc_player* dc_create(void) {

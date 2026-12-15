@@ -6,7 +6,7 @@ is 0.1.0, and its history before this file is in the git log and in [N26's archi
 
 ## Unreleased (0.1.0)
 
-C ABI 5, settings 1.
+C ABI 6, settings 1.
 
 ### Fixed
 
@@ -29,7 +29,8 @@ C ABI 5, settings 1.
 ### Added
 
 - `dc_state` has `seq`, which moves at every start, track change, end and failure, so a host can tell that something
-  happened between two polls. (#98)
+  happened between two polls. (#98) It came with C ABI 6: #98 added it without raising the version, and #112 fixed
+  that.
 - Tests for cancellation, the `Player` lifecycle, output capabilities, two players at once, the helper's queue and
   the MIKU extension's load order (C# xUnit). (#100)
 - CI builds the MIKU extension for Windows and macOS every week and when the packaging scripts change. (#95)

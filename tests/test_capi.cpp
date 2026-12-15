@@ -423,6 +423,7 @@ TEST_CASE("C API: dc_state has a seq that moves with every start track end and f
     rig.dev->speed = 0;   // as fast as the player fills
     const auto deps = rig.deps(0.0);
     dc_internal_player_deps(&deps);
+    CHECK(dc_abi_version() >= 6);   // seq came with ABI 6 (#112)
     dc_player* pl = dc_create();
     REQUIRE(pl);
     const long long s0 = seq_of(pl);

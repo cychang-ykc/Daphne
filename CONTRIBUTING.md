@@ -56,27 +56,42 @@ Daphne has four version numbers. Each one moves on its own, by the rules below.
 | What | Where | Now |
 |---|---|---|
 | Project | `project(daphne VERSION ...)` in `CMakeLists.txt`, `dc_version()` | 0.1.0 |
-| C ABI | `dc_abi_version()` in `capi/c_api.cpp`; its history is in N4 ("C API") and N25 | 5 |
+| C ABI | `dc_abi_version()` in `capi/c_api.cpp`; its history is in N4 ("C API") and N25 | 6 |
 | Settings | `kSettingsVersion`, the `"version"` key of the settings JSON | 1 |
 | Helper protocol | the `hello` message: `{"e": "hello", "version": dc_version(), "abi": dc_abi_version()}` | follows the C ABI |
 
 **C ABI** (`capi/daphne_core.h`):
 
-- **Add one** for every change a host can see: a new function, a new error code, a new field in a JSON the API returns,
-  or a function that now behaves differently (for example, version 5 made `dc_load` return `DC_ERR_INTERNAL`). Record it
-  in N4's `dc_abi_version` row and in the CHANGELOG.
-- A host checks `dc_abi_version() >= n` for the features it needs.
+- **Add one** for every addition a host may want to use, and for every change of contract a host must handle:
+  - a new function or a new error code;
+  - a new field in a JSON the API returns (version 4 added `loading` to `dc_state`, version 6 added `seq`);
+  - a function whose contract changes, so that a host has to act differently (for example, version 5 made `dc_load`
+    return `DC_ERR_INTERNAL` where it had returned `DC_ERR_FILE`).
+
+  Record it in N4's `dc_abi_version` row, in N25's version history and in the CHANGELOG.
+- **No version change** for a bug fix that makes a function do what its contract already said (a wait that now gives
+  up, an event that is no longer dropped, a crash that is now an error), nor for changes inside the engine that a host
+  cannot see through the API.
+- A host checks `dc_abi_version() >= n` for the features it needs, never `== n`: a newer engine keeps everything an older
+  one had. Reading a JSON, a host ignores the fields it does not know.
 - **Never** change the signature or the meaning of an existing function, or remove one. Add a new function instead.
   If a removal can't be avoided, that is a breaking change: it needs the project's major version to move (from 1.0 on;
   before 1.0, the minor version) and a CHANGELOG entry that says what a host has to change.
 
 **Settings JSON** (`core/src/settings.cpp`):
 
-- **No version change** for a new key or a new value of an existing key. Older builds report the unknown key and ignore
-  it, and newer builds fill in the default when the key is missing. Settings written by an older build must load
-  unchanged and sound the same.
-- **Add one to `kSettingsVersion`** when an existing key changes its meaning, unit or range, or is removed. Teach
-  `settings_from_json` to read the old version and convert it. A build that reads a newer version only warns
+- **No version change** for a new key, a new value of an existing key or a wider range. Settings written by an older
+  build must load unchanged and sound the same: a newer build fills in the default for a key that is missing.
+- What an **older build** does with settings from a newer one:
+  - an unknown key: a warning ("unknown field (ignored)"), and the rest loads;
+  - an unknown value of a key it knows (an enum value it does not have) or a number outside its range: an error, and
+    `dc_load` / `dc_apply` refuse the settings. This is deliberate: a missing feature replaced by a default would
+    play something other than what was asked for, without saying so.
+
+  So a host sends a new value or a wider range only to an engine that has it. It tells from `dc_version()`, or ships the
+  engine with itself, as the MIKU extension does (one package, one version).
+- **Add one to `kSettingsVersion`** when an existing key changes its meaning or unit, its range gets narrower, or it
+  is removed. Teach `settings_from_json` to read the old version and convert it. A build that reads a newer version only warns
   ("newer than this build") and ignores what it does not know.
 
 **Helper protocol** (`helper/main.cpp`, JSON lines):
