@@ -102,7 +102,7 @@ DC_API int dc_device_kept(void);
  *    "reason": "...", "filter": "...", "chain": [...], "latency_ms": x, "underruns": n, "clipped": n, "realtime": x}}
  * "realtime": the processing speed against real time while playing (audio seconds per second of work over the last
  * 2 s; 0 before the first measurement and for DSD files sent directly); below about 1.2 the device plays gaps.
- * "seq" goes up at every load, start, track change, chain change, end and failure: the fields of one call belong to
+ * "seq" (ABI 6) goes up at every load, start, track change, chain change, end and failure: the fields of one call belong to
  * the same moment (read again when one of those came meanwhile), and a host tells from it that what it saw is stale.
  * "track" counts gapless transitions since dc_load; "asio_rates": PCM rates the open ASIO driver accepts (hosts use
  * them instead of opening the driver a second time); "debug": internal state for logs.
